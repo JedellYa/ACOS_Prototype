@@ -95,10 +95,11 @@ export function SourceLibrary() {
   }, [fetchRet])
   useEffect(() => {
     if (!ret?.files.length || !retailer || s.sources.retailer.trim()) return
-    const key = `${retailer.id}|${ret.files[0].name}`
+    const latest = ret.files.find((f) => f.name === ret.latest) ?? ret.files[0]
+    const key = `${retailer.id}|${latest.name}`
     if (autoDone.current === key) return
     autoDone.current = key
-    void loadOne(ret.files[0], 'retailer', `Retailer guidelines (${retailer.name})`).then((r) => setResult((p) => [...p.filter((x) => !x.text.startsWith('Retailer guidelines')), r]))
+    void loadOne(latest, 'retailer', `Retailer guidelines (${retailer.name})`).then((r) => setResult((p) => [...p.filter((x) => !x.text.startsWith('Retailer guidelines')), r]))
   }, [ret, retailer, s.sources.retailer, loadOne])
 
   useEffect(() => {
