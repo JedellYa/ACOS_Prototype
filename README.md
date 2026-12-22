@@ -1,0 +1,75 @@
+# ACOS clickable prototype (concept demo)
+
+A front-end-only concept demo of ACOS written-content generation: retailer-specific copy built from product facts, approved claims and brand guidelines, with human review, rule checks, approvals, versions and a clearly marked GCOS / integration boundary.
+
+**Nothing is integrated. Everything mocked is labelled.** All data is invented sample data; generation is scripted.
+
+## Run
+
+```
+npm install
+npm run dev        # http://localhost:5173
+npm run build      # typecheck + production build
+```
+
+Requires Node 20+. No backend, no network calls.
+
+## Swap the sample data
+
+Edit **`src/data/sampleData.ts`** only: products, claims, guidelines, retailer rules, the scripted first draft, alternates used by "Regenerate", and the reuse sources.
+The generation seam is `src/adapters/generation.ts` (`GenerationAdapter`); a real service would implement that interface.
+
+## 5-minute walkthrough
+
+1. **Select product** – pick *Sample Dove-style Product A*. (B and C show "not scripted".)
+2. **Inputs** – facts, claims (one approved/not approved mix), brand guide, retailer rules, each tagged Mocked / Illustrative / Placeholder.
+3. **Retailer** – the placeholder Amazon-style rules.
+4. **Generate** – scripted draft with a short fake delay.
+5. **Review / edit** – split view. Hover a "Based on" chip to highlight its source input. **Feature bullet 3 deliberately fails** (unapproved claim, avoided term). Edit it, or Regenerate it – only that element changes. Try Lock, *Copywriter tools* (source note, rewrite), and *Reuse from…* (sample master → variant, or Sample Retailer B → Amazon-style, with highlighted changes).
+6. **Revisions + diff** – version list, compare to previous or current draft, restore, audit log.
+7. **Approve** – switch role to *Reviewer*, approve elements (blocked while checks fail), then *Approver* to approve the package. Edit any element afterwards and approval is withdrawn for that element and the package; other elements stay approved.
+8. **Handoff** – approved copy beside dashed "Not implemented" boxes (GCOS, repositories, TAP, syndication), a boundary table and open questions.
+
+Also: **Architecture map** (top bar) – five columns tagged *works with sample data / simulated / placeholder / not implemented*; click an item to jump to its screen. **Reset demo** clears everything; theme toggle is top right. State persists in the browser's localStorage.
+
+## What is mocked
+
+| Area | Status |
+|---|---|
+| Product facts, claims, guide, retailer rules | Invented sample content (Mocked / Illustrative / Placeholder) |
+| Content generation | Scripted outputs + artificial delay; no model called |
+| Rule checks, diff, versions, audit, locking, partial regenerate | Real logic running on sample data |
+| Roles and approval | Simulated; no sign-in or permissions |
+| GCOS, content repositories, TAP, syndication | Not implemented; named only, no formats or sequencing |
+| Remediation of live content | Out of scope |
+
+## Open questions (shown in the handoff screen)
+
+- Text inside images when copy changes
+- Where image alt text is written and stored
+- Coverage of enhanced / rich content modules
+- Creative impact when approved text changes later
+
+## Workflow 2 · End-to-end request (process map v10)
+
+Switch with the toggle at the top. It follows `ACOS_Process_Map_v10.pptx` (a working draft, not approved architecture): intake 00 → route 01 → rules and priority 02 → generate 03 (Route A) or provider copy B1/B2 (Route B) → pre-flight 04 → validation 05 → human approval 06 → publish 07 → send 08 (+ Syndigo feedback 11) → live check 09 → post-flight 10.
+
+**What you can input at step 00:** retailer (3 samples); new or existing product (existing loads from a mock "ACOS data warehouse"); work type (new content creation, content enhancement, partial content creation with element tick-boxes); and four sources as text, upload (.txt) or "load sample": product information, approved claims, brand guidelines, **latest retailer guidelines**. ACOS reads them live (line formats are shown under each box), so limits, avoid-terms and claims in the checks come from what you entered. Submit with anything missing and the request is "returned to client" (R38).
+
+**Things to try**
+- Existing product A + Enhancement: compliant bullet is kept, thin or non-compliant elements are rewritten, with a diff against the existing text.
+- New product + Route B + sample provider copy: fails validation at 05 (unapproved claim) and loops back to the provider.
+- Partial: tick only Title and Keywords; everything else is out of scope.
+- At 08, simulate a Syndigo rejection: "content" routes back to 00.
+- *Process map coverage* and *Data warehouse log* buttons show what is real, simulated or not built, and the who/what/when trail.
+
+**Groups of GTINs (Workflow 2).** One request can hold several GTINs. Step 00 has a products table, filled by ticking products from the mock warehouse (or the four ready-made sample groups), pasting a list (`GTIN, Function, Variant, Size, Name` per line), or uploading Excel/CSV (extra columns become per-GTIN facts). Rows are checked at intake (GTIN format, duplicates, missing function/variant/size) and the group is classified: shape 1 same variant / different function, 2 same function / different variant, 3 sizes only, 4 mixed (size only counts as a difference when it varies within the same function and variant). Each GTIN keeps its own content, checks, version, approval and send status. Product info can be shared (the group box) with per-GTIN lines overriding it; claims, brand and retailer guidelines are group-wide (a claim line can be limited with `Applies to Variant=Vanilla: …`).
+- Steps 02–10 show a GTIN tab bar with status dots; 02 is a ranked work list; 04–06 show an elements × GTINs matrix ("same text as N others").
+- Step 06 editor: choose where an edit applies (this GTIN, same function, same variant, same function + variant, all, or selected). Editing a single GTIN marks the element *overridden*; later group edits skip it unless "include overridden" is ticked. A warning appears when the text names a variant or size that differs in a target. "Approve all passing" leaves failing GTINs behind.
+- 07–09 work per GTIN with "build / send all approved"; a Syndigo rejection affects only the open GTIN; the weekly report marks every sent GTIN live.
+- Single-GTIN requests work as before. Workflow 1 is unchanged. Everything is in-browser and simulated.
+
+**Source of truth library (Workflow 2, step 00, primary option).** Brand source files live in folders next to this project: `Unilever_Prototype/<Brand>/product-information | claims | brand-guidelines | retailer-guidelines`. At step 00 pick the brand and the prototype lists the files in each folder, pre-ticks the latest one, and loads the ticked files into the matching source box (replacing its text) using the same readers as the upload option. "Latest" = newest date written in the file name (e.g. `SIGNED 02.18.2025`); undated files rank after, by modified date. Drop a new file into a folder and press *Rescan folders*; add a brand by creating a new folder with those four sub-folders. The upload boxes remain as the fallback. The folders are served by a read-only endpoint in `sotPlugin.ts` (`/sot/...`, dev and `vite preview` only, confined to the category folder); set `ACOS_SOT_ROOT` to use a different root. Files over 60 MB are refused in the browser, and scanned/image-only PDFs have no text to read (the Vaseline Global Brand Book is one).
+
+Workflow 2 sample data is in `src/data/sampleDataW2.ts`; its generator seam is `src/adapters/templateGeneration.ts` (template text, no model).
+**Uploading client files (Workflow 2, step 00):** each source box accepts files as received, several at once or by drag-and-drop: Excel (.xlsx/.xlsm), Word (.docx), PowerPoint (.pptx), PDF (text layer), CSV/TSV, JSON, XML, HTML, Markdown and text. They are read in the browser (nothing is uploaded anywhere) and converted to the line format ACOS reads; the converted text is shown in the box so it can be checked and edited. Tables are understood per box (e.g. a Claim + Status sheet marks rejected claims as unapproved; an Element + Max column sheet becomes limits). Not supported: legacy .xls/.doc/.ppt (save as the newer format) and scans or images (would need OCR). Code: src/domain/importFile.ts.
