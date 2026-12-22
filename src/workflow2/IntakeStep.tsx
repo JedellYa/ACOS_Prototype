@@ -2,115 +2,11 @@ import { Fragment, useRef, useState } from 'react'
 import { MockTag } from '../components/MockTag'
 import { EXISTING_CATALOGUE, RETAILERS, SAMPLE_GROUPS, SAMPLE_NEW } from '../data/sampleDataW2'
 import { ELEMENT_KEYS, ELEMENT_LABELS } from '../domain/types'
-import { ACCEPT, importFile, importProducts, parseProductList, PRODUCT_ACCEPT } from '../domain/importFile'
+import { importProducts, parseProductList, PRODUCT_ACCEPT } from '../domain/importFile'
 import { classifyGroup, emptyRow, productIssues, WORK_LABELS, type WorkType } from '../domain/w2'
-import { missingSources, useW2, type W2State } from './store'
+import { missingSources, useW2 } from './store'
 import { SourceLibrary } from './SourceLibrary'
 import { outlineBtn, primaryBtn, StepFrame } from './ui'
-
-function SourceBox({ label, hint, field, tag }: { label: string; hint: string; field: keyof W2State['sources']; tag: 'illustrative' | 'placeholder' | 'mocked' }) {
-  const { s, d, products } = useW2()
-  const file = useRef<HTMLInputElement>(null)
-  const [busy, setBusy] = useState(false)
-  const [errors, setErrors] = useState<string[]>([])
-  const [over, setOver] = useState(false)
-  const text = s.sources[field]
-  const files = s.sourceFiles[field]
-  // shared product info is optional when every GTIN carries its own facts
-  const provided = !!text.trim() || (field === 'productInfo' && products.length > 0 && products.every((p) => p.facts.trim()))
-
-  const addFiles = async (list: FileList | File[]) => {
-    setBusy(true)
-    const errs: string[] = []
-    for (const f of Array.from(list)) {
-      try {
-        const r = await importFile(f, field)
-        d({ type: 'addFile', key: field, name: f.name, format: r.format, text: r.text })
-      } catch (e) {
-        errs.push(`${f.name}: ${e instanceof Error ? e.message : 'could not be read'}`)
-      }
-    }
-    setErrors(errs)
-    setBusy(false)
-  }
-
-  return (
-    <div
-      className={`rounded-lg border bg-white p-3 dark:bg-slate-900 ${over ? 'border-blue-500 ring-2 ring-blue-300' : 'border-slate-200 dark:border-slate-700'}`}
-      onDragOver={(e) => {
-        e.preventDefault()
-        setOver(true)
-      }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        e.preventDefault()
-        setOver(false)
-        if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files)
-      }}
-    >
-      <div className="mb-1 flex flex-wrap items-center gap-2">
-        <label htmlFor={`src-${field}`} className="mr-auto text-sm font-semibold">
-          {label} <MockTag kind={tag} />
-        </label>
-        <span className={`text-xs font-medium ${provided ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>{provided ? '✓ provided' : '✕ missing'}</span>
-        <button className={outlineBtn + ' !px-2 !py-0.5 !text-xs'} disabled={busy} onClick={() => file.current?.click()}>
-          {busy ? 'Reading…' : 'Upload file(s)'}
-        </button>
-        <button
-          className={outlineBtn + ' !px-2 !py-0.5 !text-xs'}
-          onClick={() => {
-            setErrors([])
-            d({ type: 'clearSource', key: field })
-          }}
-        >
-          Clear
-        </button>
-        <input
-          ref={file}
-          type="file"
-          multiple
-          accept={ACCEPT}
-          className="sr-only"
-          aria-label={`Upload ${label}`}
-          onChange={(e) => {
-            if (e.target.files?.length) void addFiles(e.target.files)
-            e.target.value = ''
-          }}
-        />
-      </div>
-      {files.length > 0 && (
-        <ul className="mb-1.5 flex flex-wrap gap-1" aria-label="Uploaded files">
-          {files.map((f) => (
-            <li key={f.id} className="flex items-center gap-1 rounded-full border border-blue-300 bg-blue-50 px-2 py-0.5 text-[11px] dark:border-blue-800 dark:bg-blue-950">
-              📄 {f.name} <span className="font-semibold">· {f.format}</span>
-              <button aria-label={`Remove ${f.name}`} className="ml-0.5 px-0.5 hover:text-rose-600" onClick={() => d({ type: 'removeFile', key: field, id: f.id })}>
-                ✕
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {errors.length > 0 && (
-        <ul role="alert" className="mb-1.5 space-y-0.5 rounded border border-rose-300 bg-rose-50 p-1.5 text-xs text-rose-900 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-200">
-          {errors.map((e) => (
-            <li key={e}>✕ {e}</li>
-          ))}
-        </ul>
-      )}
-      <textarea
-        id={`src-${field}`}
-        value={text}
-        onChange={(e) => d({ type: 'source', key: field, text: e.target.value })}
-        rows={5}
-        placeholder="Type or paste here, drop files onto this box, or use Upload file(s)"
-        className="w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-950"
-      />
-      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-        {hint} {files.length > 0 && 'Text read from your files is shown above – check it and edit if the conversion is off.'}
-      </p>
-    </div>
-  )
-}
 
 const cell = 'w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-600 dark:bg-slate-950'
 const PASTE_HINT = 'One product per line: GTIN, Function, Variant, Size, Name\n0000000000048, Dry Spray, Vanilla, 150 ml, Sample Product A Dry Spray'
@@ -292,6 +188,7 @@ function ProductsSection() {
 export function IntakeStep() {
   const { s, d, sharedParsed: parsed, products } = useW2()
   const missing = missingSources(s)
+  const selectedRetailer = RETAILERS.find((r) => r.id === s.retailerId)
   const liveMissing = s.intakeMissing !== null && s.intakeMissing.length > 0 ? missing : []
   const reworked = products.filter((p) => s.items[p.gtin]?.rejection && !s.items[p.gtin]?.sent && !s.items[p.gtin]?.locked)
 
@@ -313,18 +210,19 @@ export function IntakeStep() {
         </div>
       )}
 
-      <fieldset className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
-        <legend className="px-1 text-sm font-semibold">Retailer</legend>
-        <div className="grid gap-2 md:grid-cols-4">
-          {RETAILERS.map((r) => (
-            <label key={r.id} className={`flex cursor-pointer items-center gap-2 rounded border p-2 text-sm ${s.retailerId === r.id ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-slate-200 dark:border-slate-700'}`}>
-              <input type="radio" name="retailer" checked={s.retailerId === r.id} onChange={() => d({ type: 'retailer', id: r.id })} />
-              {r.name} {r.library ? <MockTag kind="works">Guidelines from library</MockTag> : <MockTag kind="placeholder" />}
-            </label>
-          ))}
-        </div>
-      </fieldset>
-
+      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+        <label htmlFor="retailer-select" className="text-sm font-semibold">Retailer</label>
+        <select id="retailer-select" value={s.retailerId ?? ''} onChange={(e) => e.target.value && d({ type: 'retailer', id: e.target.value })} className="min-w-64 rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-950">
+          <option value="">Choose a retailer…</option>
+          <optgroup label="Guidelines from the library">
+            {RETAILERS.filter((r) => r.library).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </optgroup>
+          <optgroup label="Sample retailers (placeholder guidelines)">
+            {RETAILERS.filter((r) => !r.library).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+          </optgroup>
+        </select>
+        {selectedRetailer && (selectedRetailer.library ? <MockTag kind="works">Guidelines from library</MockTag> : <MockTag kind="placeholder" />)}
+      </div>
       <ProductsSection />
 
       <fieldset className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
@@ -358,22 +256,11 @@ export function IntakeStep() {
 
       <div>
         <h3 className="mb-1 text-sm font-semibold">Sources of truth and guidelines</h3>
-        <div className="mb-3"><SourceLibrary /></div>
-        <p className="mb-1 text-xs font-semibold">Or upload / type them yourself</p>
-        <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-          Upload the files exactly as the client sent them (Excel, Word, PowerPoint, PDF, CSV, JSON, XML, HTML or text; several at once, or drag them onto a box), or type/paste. Selecting a retailer or an existing product pre-fills sample text you can replace. ACOS reads it live: the checks and generation below use exactly what is in these boxes.
-        </p>
-        <div className="grid gap-3 lg:grid-cols-2">
-          <SourceBox label="Shared product information (all GTINs)" field="productInfo" tag="mocked" hint={'One "Label: value" per line, e.g. "Size: 400 ml pump bottle". Applies to every GTIN; lines in a GTIN\'s own Facts override it, and Function / Variant / Size are added as facts. Needs a "Product name" line (shared or per GTIN).'} />
-          <SourceBox label="Approved claims" field="claims" tag="illustrative" hint='One claim per line, for the whole group. Start a line with "Not approved:" to mark it unapproved. Limit a claim to some GTINs with "Applies to Variant=Vanilla: …" (also Function=, Size=).' />
-          <SourceBox label="Brand guidelines" field="brand" tag="illustrative" hint='Free lines. "Avoid: term, term" lists terms the copy must not use.' />
-          <SourceBox label="Latest retailer guidelines" field="retailer" tag="placeholder" hint='e.g. "Title max 150 characters", "Bullets max 200 characters each", "Avoid: free shipping, guarantee".' />
-        </div>
+        <SourceLibrary />
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
           Read so far: {parsed.facts.length} shared product facts · {parsed.claims.filter((c) => c.approved).length} approved / {parsed.claims.filter((c) => !c.approved).length} unapproved claims (group-wide) · {parsed.guidelines.length} brand lines · title limit {parsed.rules.limits.title.max}, bullet limit {parsed.rules.limits.bullet1.max}, {parsed.rules.avoidTerms.length} retailer avoid-terms.
         </p>
       </div>
-
       <div className="rounded-lg border border-slate-300 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900">
         <div className="flex flex-wrap items-center gap-3">
           <span className="text-sm font-semibold">Request {s.requestId}</span>

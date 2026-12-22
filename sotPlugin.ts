@@ -4,10 +4,11 @@
  *   <root>/<Brand>/product-information | claims | brand-guidelines | retailer-guidelines/<files>
  *
  * Root defaults to the folder that contains this project (Unilever_Prototype); override with ACOS_SOT_ROOT.
- * Endpoints (dev and preview server only; read-only):
+ * Endpoints (dev and preview server only). GET is read-only; POST saves an uploaded file into a category folder (never overwrites):
  *   GET /sot/brands                      -> brands that have at least one category folder
  *   GET /sot/<brand>                     -> categories with their files, newest first
  *   GET /sot/<brand>/<category>/<file>   -> the file itself
+ *   POST the same file URLs (header X-ACOS-Upload: 1) -> save into that folder
  *   GET /sot/retailers, /sot/retailers/<Retailer>, /sot/retailers/<Retailer>/retailer-guidelines/<file>
  *                                        -> retailer guidelines, shared by all brands (<root>/Retailers/<Retailer>/retailer-guidelines)
  * "Latest" = files with a date in the name (e.g. SIGNED 02.18.2025) rank first, newest date first; the rest follow by modified date.
@@ -128,11 +129,66 @@ export function sotPlugin(projectDir: string): Plugin {
     res.setHeader('Content-Length', fs.statSync(f).size)
     fs.createReadStream(f).pipe(res)
   }
+  const UPLOAD_EXT = new Set(['pdf', 'xlsx', 'xlsm', 'docx', 'pptx', 'csv', 'tsv', 'txt', 'md', 'json', 'xml', 'html', 'htm'])
+  const MAX_UPLOAD = 250 * 1024 * 1024
+  /** First free name: "file.pdf", "file (2).pdf", ... Existing files are never overwritten. */
+  const freeName = (dir: string, name: string) => {
+    const ext = path.extname(name)
+    const stem = name.slice(0, name.length - ext.length)
+    let n = name
+    for (let i = 2; fs.existsSync(path.join(dir, n)); i++) n = `${stem} (${i})${ext}`
+    return n
+  }
+  /** POST <category folder>/<file>: save an uploaded source file. Same-origin, custom-header requests only. */
+  function upload(req: IncomingMessage, res: ServerResponse, parts: string[]) {
+    const origin = req.headers.origin
+    if (req.headers['x-acos-upload'] !== '1' || (origin && new URL(origin).host !== req.headers.host)) return send(res, 403, { error: 'Upload refused' })
+    let dir: string | null = null
+    let raw = ''
+    if (parts[0] === 'retailers' && parts.length === 4 && parts[2] === RET_CAT && retailers().includes(parts[1])) {
+      dir = retailerDir(parts[1])
+      raw = parts[3]
+    } else if (parts.length === 3 && (CATEGORIES as readonly string[]).includes(parts[1]) && brands().includes(parts[0])) {
+      dir = safe(parts[0], parts[1])
+      raw = parts[2]
+    }
+    const clean = path.basename(raw).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
+    if (!dir || !clean || clean.startsWith('.') || !UPLOAD_EXT.has(path.extname(clean).slice(1).toLowerCase())) return send(res, 400, { error: `Cannot save "${raw}": unknown folder or unsupported file type` })
+    fs.mkdirSync(dir, { recursive: true })
+    const tmp = path.join(dir, `.upload-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    const out = fs.createWriteStream(tmp)
+    let size = 0
+    let failed = false
+    const fail = (code: number, error: string) => {
+      if (failed) return
+      failed = true
+      out.destroy()
+      fs.rmSync(tmp, { force: true })
+      send(res, code, { error })
+    }
+    req.on('data', (c: Buffer) => {
+      size += c.length
+      if (size > MAX_UPLOAD) {
+        req.destroy()
+        fail(413, 'File too large (250 MB limit)')
+      }
+    })
+    req.on('error', () => fail(500, 'Upload interrupted'))
+    out.on('error', () => fail(500, 'Could not write the file'))
+    out.on('finish', () => {
+      if (failed) return
+      const name = freeName(dir!, clean)
+      fs.renameSync(tmp, path.join(dir!, name))
+      send(res, 200, { name, size })
+    })
+    req.pipe(out)
+  }
   const handler = (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const url = (req.url ?? '').split('?')[0]
     if (!url.startsWith('/sot/') && url !== '/sot') return next()
     try {
       const parts = url.split('/').slice(2).filter(Boolean).map(decodeURIComponent)
+      if (req.method === 'POST') return upload(req, res, parts)
       if (parts[0] === 'retailers') {
         if (parts.length === 1) return send(res, 200, { retailers: retailers() })
         if (!retailers().includes(parts[1])) return send(res, 404, { error: 'Unknown retailer' })
