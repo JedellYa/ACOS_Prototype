@@ -315,11 +315,11 @@ export function IntakeStep() {
 
       <fieldset className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
         <legend className="px-1 text-sm font-semibold">Retailer</legend>
-        <div className="grid gap-2 md:grid-cols-3">
+        <div className="grid gap-2 md:grid-cols-4">
           {RETAILERS.map((r) => (
             <label key={r.id} className={`flex cursor-pointer items-center gap-2 rounded border p-2 text-sm ${s.retailerId === r.id ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-slate-200 dark:border-slate-700'}`}>
               <input type="radio" name="retailer" checked={s.retailerId === r.id} onChange={() => d({ type: 'retailer', id: r.id })} />
-              {r.name} <MockTag kind="placeholder" />
+              {r.name} {r.library ? <MockTag kind="works">Guidelines from library</MockTag> : <MockTag kind="placeholder" />}
             </label>
           ))}
         </div>

@@ -1,4 +1,4 @@
-﻿/**
+/**
  * SAMPLE DATA for Workflow 2 (end-to-end request, process map v10).
  * Invented, neutral content only. Edit here to change what "Load sample" fills in.
  * Source-of-truth text uses a simple line format (see the hints in the intake screen):
@@ -15,6 +15,8 @@ export interface SampleRetailer {
   name: string
   agent: string
   guidelines: string
+  /** folder under Retailers/ in the source-of-truth library; the latest file there is loaded when this retailer is picked */
+  library?: string
 }
 
 export const RETAILERS: SampleRetailer[] = [
@@ -56,6 +58,10 @@ export const RETAILERS: SampleRetailer[] = [
       'Avoid: discount, limited offer, guarantee',
     ].join('\n'),
   },
+  { id: 'amazon', name: 'Amazon', agent: 'Retailer agent: Amazon (illustrative)', guidelines: '', library: 'Amazon' },
+  { id: 'walmart', name: 'Walmart', agent: 'Retailer agent: Walmart (illustrative)', guidelines: '', library: 'Walmart' },
+  { id: 'target', name: 'Target', agent: 'Retailer agent: Target (illustrative)', guidelines: '', library: 'Target' },
+  { id: 'baseline', name: 'Any other retailer (baseline)', agent: 'Retailer agent: baseline (illustrative)', guidelines: '', library: 'Any retailer (baseline)' },
 ]
 
 export interface SampleSources {

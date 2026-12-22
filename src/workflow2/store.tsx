@@ -250,7 +250,7 @@ function reducer(s: W2State, a: W2Action): W2State {
       return { ...s, log: withLog(s, a.actor, a.step, a.text, a.gtin) }
     case 'retailer': {
       const r = RETAILERS.find((x) => x.id === a.id)!
-      return { ...s, retailerId: a.id, sources: { ...s.sources, retailer: r.guidelines }, sourceFiles: { ...s.sourceFiles, retailer: [] }, log: withLog(s, 'Unilever', '00', `Retailer selected: ${r.name}; its sample guidelines were loaded (replace with the latest version)`) }
+      return { ...s, retailerId: a.id, sources: { ...s.sources, retailer: r.guidelines }, sourceFiles: { ...s.sourceFiles, retailer: [] }, log: withLog(s, 'Unilever', '00', `Retailer selected: ${r.name}; ${r.library ? 'its latest guidelines are pulled from the Retailers library' : 'its sample guidelines were loaded (replace with the latest version)'}`) }
     }
     case 'addProducts': {
       const rows = a.rows.map(enrich)
