@@ -145,7 +145,7 @@ function bodyWash(gtin: string, variant: string, size: string, scent: string, ex
   }
 }
 
-export const EXISTING_CATALOGUE: ExistingProduct[] = [
+const CATALOGUE_BASE: ExistingProduct[] = [
   // Knorr Bone Broth: no facts or claims here on purpose. They come from the Knorr library folders (scoped by GTIN).
   ...[
     ['48001021006', 'Chicken Flavor'],
@@ -261,6 +261,16 @@ export const EXISTING_CATALOGUE: ExistingProduct[] = [
   bodyWash('0000000000093', 'Vanilla', '700 ml', 'Soft sweet vanilla', { title: 'Sample Product A vanilla body wash family size', bullet1: 'Gentle body wash in a big refill-friendly bottle.' }, '2026-08-11'),
 ]
 
+/** Vaseline has no GTIN list of its own yet: it gets a copy of the demo sample products under placeholder GTINs (the 8th digit is 1 instead of 0), so the tick list and shape groups work the same way. */
+const vaselineGtin = (g: string) => `${g.slice(0, 7)}1${g.slice(8)}`
+const VASELINE_SAMPLE: ExistingProduct[] = CATALOGUE_BASE.filter((p) => p.brandName === DEMO_BRAND).map((p) => ({
+  ...p,
+  gtin: vaselineGtin(p.gtin),
+  brandName: 'Vaseline',
+  name: p.name.replace(/^Sample (Dove-style )?Product/, 'Vaseline sample product'),
+}))
+export const EXISTING_CATALOGUE: ExistingProduct[] = [...CATALOGUE_BASE, ...VASELINE_SAMPLE]
+
 /** Ready-made groups for the demo, one per shape. */
 export const SAMPLE_GROUPS: { id: string; label: string; gtins: string[] }[] = [
   { id: 'shape1', label: 'Shape 1 · Vanilla: Body Wash, Dry Spray, Deodorant Stick', gtins: ['0000000000017', '0000000000048', '0000000000055'] },
@@ -268,6 +278,9 @@ export const SAMPLE_GROUPS: { id: string; label: string; gtins: string[] }[] = [
   { id: 'shape3', label: 'Shape 3 · Vanilla Body Wash: 250 / 400 / 700 ml', gtins: ['0000000000086', '0000000000017', '0000000000093'] },
   { id: 'shape4', label: 'Shape 4 · Mixed', gtins: ['0000000000017', '0000000000086', '0000000000048', '0000000000062'] },
 ]
+
+/** The shape groups for a brand that has the sample products (Demo, Vaseline); none for others. */
+export const sampleGroupsFor = (brand: string) => (brand === DEMO_BRAND ? SAMPLE_GROUPS : brand === 'Vaseline' ? SAMPLE_GROUPS.map((g) => ({ ...g, gtins: g.gtins.map(vaselineGtin) })) : [])
 
 export const catalogueRow = (p: ExistingProduct): ProductRow => ({ gtin: p.gtin, name: p.name, function: p.function, variant: p.variant, size: p.size, facts: p.productInfo, brandName: p.brandName })
 export const REJECTION_REASONS = [

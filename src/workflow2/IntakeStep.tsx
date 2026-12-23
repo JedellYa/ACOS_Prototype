@@ -1,6 +1,6 @@
-import { Fragment, useRef, useState } from 'react'
+﻿import { Fragment, useRef, useState } from 'react'
 import { MockTag } from '../components/MockTag'
-import { catalogueBrand, DEMO_BRAND, EXISTING_CATALOGUE, RETAILERS, SAMPLE_GROUPS, SAMPLE_NEW } from '../data/sampleDataW2'
+import { catalogueBrand, DEMO_BRAND, EXISTING_CATALOGUE, RETAILERS, sampleGroupsFor, SAMPLE_NEW } from '../data/sampleDataW2'
 import { ELEMENT_KEYS, ELEMENT_LABELS } from '../domain/types'
 import { importProducts, parseProductList, PRODUCT_ACCEPT } from '../domain/importFile'
 import { classifyGroup, emptyRow, productIssues, splitByBrand, WORK_LABELS, type ProductRow, type WorkType } from '../domain/w2'
@@ -46,6 +46,7 @@ function ProductsSection() {
   const shape = classifyGroup(products)
   const noBrand = !s.brand
   const demo = s.brand === DEMO_BRAND
+  const groups = sampleGroupsFor(s.brand)
   const forBrand = EXISTING_CATALOGUE.filter((p) => p.brandName === s.brand)
 
   /** Rows for another brand are rejected with the reason; the rest join the request under its brand. */
@@ -100,9 +101,9 @@ function ProductsSection() {
       <div className="grid gap-3 lg:grid-cols-3">
         <div className="space-y-1.5">
           <p className="text-xs font-semibold">1 · Tick products from the ACOS data warehouse <MockTag kind="mocked" /></p>
-          {demo && (
+          {groups.length > 0 && (
             <div className="flex flex-wrap gap-1">
-              {SAMPLE_GROUPS.map((g) => (
+              {groups.map((g) => (
                 <button key={g.id} className={outlineBtn + ' !px-2 !py-0.5 !text-[11px]'} onClick={() => d({ type: 'loadGroup', gtins: g.gtins })}>
                   {g.label}
                 </button>
