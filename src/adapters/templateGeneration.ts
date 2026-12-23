@@ -1,7 +1,7 @@
 import type { ElementKey } from '../domain/types'
 import { ELEMENT_KEYS } from '../domain/types'
 import { checkElement } from '../domain/rules'
-import { conform, textViolations } from '../domain/textRules'
+import { conform, contentWords, repeatsPhrase, textViolations } from '../domain/textRules'
 import { emptyContent, needsEnhancement, type ContentW2, type ParsedSources, type PieceW2, type WorkType } from '../domain/w2'
 
 export interface W2GenerationInput {
@@ -74,7 +74,12 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
   const size = sizeF && facts.includes(sizeF) ? sizeF : undefined
   // Variant-aware name: "Sample Product A" + "Vanilla" -> "Sample Product A Vanilla"
   const vname = variant && !name.toLowerCase().includes(variant.toLowerCase()) ? `${name} ${variant}` : name
-  const base = type && !vname.toLowerCase().includes(type.toLowerCase()) ? `${vname} ${type}` : vname
+  // the product type is added only when the name does not already say it ("Knorr Bone Broth …" + "Bone broth, instant powder …" would say it twice)
+  const typeWords = contentWords(type)
+  const nameWords = new Set(contentWords(vname))
+  const headWords = contentWords(type.split(/[,;]/)[0])
+  const typeInName = !type || vname.toLowerCase().includes(type.toLowerCase()) || (headWords.length > 0 && headWords.every((w) => nameWords.has(w))) || (typeWords.length > 0 && typeWords.filter((w) => nameWords.has(w)).length / typeWords.length >= 0.5)
+  const base = typeInName ? vname : `${vname} ${type}`
 
   let cands: Cand[] = []
   if (key === 'title') {
@@ -85,6 +90,8 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
       { text: join(base, size?.value), refs: [...ref, size?.id] },
       { text: join(base, claims[0]?.text), refs: [...ref, claims[0]?.id] },
       { text: base, refs: ref },
+      { text: join(vname, size?.value), refs: [nameF?.id, variantF?.id, size?.id] },
+      { text: vname, refs: [nameF?.id, variantF?.id] },
     ]
   } else if (key === 'highlight') {
     const c2 = claims.slice(0, 2)
@@ -148,7 +155,9 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     const checks = checkElement(key, text, s.rules, s.claims, s.guidelines)
     const x = cross.filter((r) => r.test({ ...built, [key]: text })).length
     // a wording that had to be cut short is the last resort among compliant ones
-    return checks.filter((c) => c.status === 'fail').length + x + (cut ? 0.2 : 0) + checks.filter((c) => c.status === 'warn').length * 0.01
+    // a short element that says the same phrase twice reads as padding: avoid it when another wording exists
+    const dup = (key === 'title' || key === 'highlight') && repeatsPhrase(text) ? 0.5 : 0
+    return checks.filter((c) => c.status === 'fail').length + x + dup + (cut ? 0.2 : 0) + checks.filter((c) => c.status === 'warn').length * 0.01
   }
   let best: { text: string; refs: (string | undefined)[]; sc: number } | null = null
   for (const c of cands) {

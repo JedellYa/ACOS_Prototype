@@ -67,6 +67,20 @@ const STOP = new Set('the and for with from that this your you are was were has 
 const SYMBOLS = /[!$?_{}^~*™®<>|\\@#=+•·▪◦►→←↑↓]/g
 
 export const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+/** Words that carry meaning (no stop words, no 1–2 letter words). */
+export const contentWords = (t: string) => words(t).filter((w) => w.length > 2 && !STOP.has(w))
+/** True when two or more words in a row occur twice in the text ("Bone Broth … Bone broth"). */
+export function repeatsPhrase(t: string): boolean {
+  const w = words(t)
+  const seen = new Set<string>()
+  for (let i = 0; i + 1 < w.length; i++) {
+    if (STOP.has(w[i]) || STOP.has(w[i + 1])) continue
+    const bg = `${w[i]} ${w[i + 1]}`
+    if (seen.has(bg)) return true
+    seen.add(bg)
+  }
+  return false
+}
 export const wordCount = (t: string) => (t.trim() ? t.trim().split(/\s+/).length : 0)
 const num = (s: string) => Number(s.replace(/,/g, ''))
 
