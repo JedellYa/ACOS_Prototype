@@ -17,7 +17,7 @@ These folders are NOT in this package (they hold client files). Copy them from t
 Uploads made in the library are saved into those folders (dev/preview server only).
 
 ## Working safely
-- Go back to an older version: `git tag` lists versions (v1-baseline … v4-brands); `.\scripts\restore.ps1` restores a saved snapshot.
+- Go back to an older version: `git tag` lists versions (v1-baseline … v5-one-brand; later work is in `git log`); `.\scripts\restore.ps1` restores a saved snapshot.
 - Before a batch of changes: `.\scripts\snapshot.ps1 -Note "what you are about to change"`, then commit with git.
 - Code map: `src/workflow2/` (screens and store), `src/domain/` (rules, file readers), `src/data/` (all sample data), `sotPlugin.ts` (the folder library endpoint).
 - Everything is front-end only; mocks are labelled in the UI.
