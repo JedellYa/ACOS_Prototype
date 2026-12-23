@@ -141,6 +141,23 @@ function bodyWash(gtin: string, variant: string, size: string, scent: string, ex
 }
 
 export const EXISTING_CATALOGUE: ExistingProduct[] = [
+  // Knorr Bone Broth: no facts or claims here on purpose. They come from the Knorr library folders (scoped by GTIN).
+  ...[
+    ['48001021006', 'Chicken Flavor'],
+    ['48001021013', 'Beef Flavor'],
+    ['48001021082', 'Variety Pack'],
+  ].map(([gtin, variant]): ExistingProduct => ({
+    gtin,
+    name: `Knorr Bone Broth ${variant} (15 on-the-go sticks)`,
+    function: 'Bone Broth',
+    variant,
+    size: '15 sticks',
+    lastSubmitted: '2026-10-01',
+    productInfo: '',
+    claims: '',
+    brand: '',
+    existing: {},
+  })),
   {
     ...bodyWash(
       '0000000000017',

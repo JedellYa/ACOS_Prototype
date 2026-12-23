@@ -149,6 +149,7 @@ const factKey = (line: string) => {
 /** Effective product-info lines for one GTIN: shared lines, then its own (own wins by label), then Function / Variant / Size as facts when not already stated. */
 export function resolveFacts(shared: string, row: ProductRow): string {
   const own = lines(row.facts)
+  shared = scopeClaims(shared, row)
   const ownKeys = new Set(own.map(factKey).filter(Boolean) as string[])
   const out = [...lines(shared).filter((l) => {
     const k = factKey(l)
@@ -161,17 +162,20 @@ export function resolveFacts(shared: string, row: ProductRow): string {
   return out.join('\n')
 }
 
-/** Claim lines can be limited to matching GTINs: "Applies to Variant=Vanilla: Gentle on skin". Other lines apply to the whole group. */
+const gtinKey = (g: string) => g.trim().replace(/^0+/, '')
+
+/** Source lines (claims or product info) can be limited to matching GTINs: "Applies to Variant=Vanilla: Gentle on skin" or "Applies to GTIN=48001021013: Flavor: Beef". Other lines apply to the whole group. A GTIN matches with or without leading zeros. */
 export function scopeClaims(text: string, row: ProductRow): string {
   return lines(text)
     .flatMap((l) => {
-      const m = l.match(/^applies\s+to\s+(function|variant|size)\s*=\s*([^:]+):\s*(.+)$/i)
+      const m = l.match(/^applies\s+to\s+(gtin|function|variant|size)\s*=\s*([^:]+):\s*(.+)$/i)
       if (!m) return [l]
-      return norm(row[m[1].toLowerCase() as 'function' | 'variant' | 'size']) === norm(m[2]) ? [m[3].trim()] : []
+      const k = m[1].toLowerCase()
+      const hit = k === 'gtin' ? gtinKey(row.gtin) === gtinKey(m[2]) : norm(row[k as 'function' | 'variant' | 'size']) === norm(m[2])
+      return hit ? [m[3].trim()] : []
     })
     .join('\n')
 }
-
 export interface GroupShape {
   /** 0 = single product (or nothing differs), 1 = same variant / different function, 2 = same function / different variant, 3 = sizes only, 4 = mixed */
   shape: 0 | 1 | 2 | 3 | 4
