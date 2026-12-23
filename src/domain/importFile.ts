@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Reads client source files in the format they arrive in and converts them to the
  * simple line format ACOS parses (see parseSources). Runs fully in the browser.
  * Supported: txt, md, csv, tsv, json, xml, html, xlsx/xlsm, docx, pptx, pdf (text layer).
@@ -372,10 +372,10 @@ export function tableToProducts(rows: string[][]): ProductRow[] {
   const head = hasHeader ? rows[0] : []
   const data = hasHeader ? rows.slice(1) : rows
   const find = (re: RegExp) => head.findIndex((h) => re.test(h))
-  let idx = { gtin: 0, function: 1, variant: 2, size: 3, name: 4 }
+  let idx = { gtin: 0, function: 1, variant: 2, size: 3, name: 4, brand: hasHeader ? -1 : 5 }
   if (hasHeader) {
     const g = find(/gtin|ean|upc|barcode/i)
-    idx = { gtin: g >= 0 ? g : 0, function: find(/function|product type|category|form\b/i), variant: find(/variant|flavou?r|scent|fragrance/i), size: find(/size|pack|volume|weight|content/i), name: find(/name|title|description/i) }
+    idx = { gtin: g >= 0 ? g : 0, function: find(/function|product type|category|form\b/i), variant: find(/variant|flavou?r|scent|fragrance/i), size: find(/size|pack|volume|weight|content/i), name: find(/name|title|description/i), brand: find(/^\s*brand\b/i) }
   }
   const mapped = new Set(Object.values(idx).filter((i) => i >= 0))
   const out: ProductRow[] = []
@@ -383,12 +383,13 @@ export function tableToProducts(rows: string[][]): ProductRow[] {
     const at = (i: number) => (i >= 0 ? (r[i] ?? '').trim() : '')
     const facts = hasHeader ? head.map((h, i) => (!mapped.has(i) && h && r[i]?.trim() ? `${h}: ${r[i].trim()}` : '')).filter(Boolean) : []
     const row: ProductRow = { gtin: cleanGtin(at(idx.gtin)), function: at(idx.function), variant: at(idx.variant), size: at(idx.size), name: at(idx.name), facts: facts.join('\n') }
+    if (at(idx.brand)) row.brandName = at(idx.brand)
     if (row.gtin || row.function || row.variant || row.size || row.name) out.push(row)
   }
   return out
 }
 
-/** Pasted list: one product per line, "GTIN, Function, Variant, Size, Name" (comma, semicolon or tab; an optional header line is fine). */
+/** Pasted list: one product per line, "GTIN, Function, Variant, Size, Name[, Brand]" (comma, semicolon or tab; an optional header line is fine). */
 export function parseProductList(text: string): ProductRow[] {
   const t = text.replace(/\r/g, '').trim()
   return t ? tableToProducts(parseCsv(t)) : []

@@ -20,13 +20,13 @@ export const StatusDot = ({ status }: { status: GtinStatus }) => (
 
 /** GTIN tabs with a status dot each. Hidden for a single product. */
 export function GroupBar() {
-  const { products, activeGtin, d, statusOf } = useW2()
+  const { s, products, activeGtin, d, statusOf } = useW2()
   if (products.length < 2) return null
   const shape = classifyGroup(products)
   return (
     <section aria-label="GTIN group" className="rounded-lg border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900">
       <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
-        <b>Group of {products.length} GTINs</b>
+        <b title={`Request for ${s.brand || 'no brand'}: ${products.length} GTINs`}>{s.brand ? `${s.brand}: ` : ''}Group of {products.length} GTINs</b>
         <span className="text-slate-600 dark:text-slate-300">{shape.label}</span>
         <span className="ml-auto flex flex-wrap gap-x-2 text-[10px] text-slate-500 dark:text-slate-400">
           {(['none', 'generated', 'failing', 'approved', 'sent', 'rejected', 'live'] as const).map((k) => (

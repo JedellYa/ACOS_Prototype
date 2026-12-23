@@ -1,6 +1,6 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
+﻿import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
 import { templateAdapter } from '../adapters/templateGeneration'
-import { catalogueRow, EXISTING_CATALOGUE, REJECTION_REASONS, RETAILERS } from '../data/sampleDataW2'
+import { catalogueBrand, catalogueRow, EXISTING_CATALOGUE, REJECTION_REASONS, RETAILERS } from '../data/sampleDataW2'
 import type { ElementKey } from '../domain/types'
 import { ELEMENT_KEYS } from '../domain/types'
 import {
@@ -83,6 +83,8 @@ export interface W2State {
   reached: StepId[]
   requestId: string
   retailerId: string | null
+  /** one brand per request: every GTIN, claim and guideline belongs to it ('' = not chosen yet) */
+  brand: string
   products: ProductRow[]
   items: Record<string, ItemState>
   activeGtin: string
@@ -106,6 +108,7 @@ const initial = (): W2State => ({
   reached: ['00'],
   requestId: newRequestId(),
   retailerId: null,
+  brand: '',
   products: [],
   items: {},
   activeGtin: '',
@@ -132,6 +135,7 @@ export type W2Action =
   | { type: 'go'; step: StepId }
   | { type: 'log'; actor: Actor; step: string; text: string; gtin?: string }
   | { type: 'retailer'; id: string }
+  | { type: 'setBrand'; brand: string }
   | { type: 'addProducts'; rows: ProductRow[]; origin: string }
   | { type: 'toggleCatalogue'; gtin: string }
   | { type: 'loadGroup'; gtins: string[] }
@@ -176,9 +180,10 @@ const enrich = (r: ProductRow): ProductRow => {
 
 export function missingSources(s: W2State): string[] {
   const m: string[] = []
+  if (!s.brand) m.push('Brand')
   if (!s.retailerId) m.push('Retailer')
   if (s.products.length === 0) m.push('At least one product (GTIN)')
-  for (const i of productIssues(s.products)) m.push(`Row ${i.index + 1}${s.products[i.index].gtin ? ` (GTIN ${s.products[i.index].gtin})` : ''}: ${i.problems.join('; ')}`)
+  for (const i of productIssues(s.products, s.brand, catalogueBrand)) m.push(`Row ${i.index + 1}${s.products[i.index].gtin ? ` (GTIN ${s.products[i.index].gtin})` : ''}: ${i.problems.join('; ')}`)
   if (!s.workType) m.push('Work type')
   if (s.workType === 'partial' && s.partialKeys.length === 0) m.push('Elements for partial creation')
   const noFacts = s.products.filter((p) => !resolveFacts(s.sources.productInfo, p).trim())
@@ -252,8 +257,22 @@ function reducer(s: W2State, a: W2Action): W2State {
       const r = RETAILERS.find((x) => x.id === a.id)!
       return { ...s, retailerId: a.id, sources: { ...s.sources, retailer: r.guidelines }, sourceFiles: { ...s.sourceFiles, retailer: [] }, log: withLog(s, 'Unilever', '00', `Retailer selected: ${r.name}; ${r.library ? 'its latest guidelines are pulled from the Retailers library' : 'its sample guidelines were loaded (replace with the latest version)'}`) }
     }
+    case 'setBrand': {
+      if (a.brand === s.brand) return s
+      // products and the sources loaded for the old brand would otherwise attach to the new brand
+      return {
+        ...s,
+        brand: a.brand,
+        products: [],
+        activeGtin: '',
+        intakeMissing: null,
+        sources: { ...s.sources, productInfo: '', claims: '', brand: '' },
+        sourceFiles: { ...s.sourceFiles, productInfo: [], claims: [], brand: [] },
+        log: withLog(s, 'Unilever', '00', a.brand ? `Brand selected: ${a.brand}${s.brand ? ` (was ${s.brand}; products and brand sources cleared)` : ''}` : 'Brand cleared'),
+      }
+    }
     case 'addProducts': {
-      const rows = a.rows.map(enrich)
+      const rows = a.rows.map(enrich).map((r) => ({ ...r, brandName: r.brandName || s.brand }))
       if (!rows.length) return s
       let sources = s.sources
       for (const r of rows) {
@@ -300,7 +319,7 @@ function reducer(s: W2State, a: W2Action): W2State {
       for (const g of gtins) items[g] = s.items[g] ?? newItem()
       const retailer = RETAILERS.find((r) => r.id === s.retailerId)?.name
       const logs = [
-        entry('Unilever', '00', `Request ${s.requestId} logged in ACOS with ${gtins.length} GTIN(s) (R07)`),
+        entry('Unilever', '00', `Request ${s.requestId} for ${s.brand}: ${gtins.length} GTIN(s) logged in ACOS (R07)`),
         ...gtins.map((g) => entry('Orchestration', '00', `Resolved GTIN ${g} × retailer ${retailer} (R05)`, g)),
         entry('Orchestration', '00', 'Sources of truth present: product info, brand guidelines, claims, retailer guidelines (R38)'),
       ]

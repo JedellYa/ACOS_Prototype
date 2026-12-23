@@ -1,4 +1,4 @@
-import { RETAILER_RULES } from '../data/sampleData'
+﻿import { RETAILER_RULES } from '../data/sampleData'
 import type { Check, Claim, ElementKey, Fact, Guideline, Limit, RetailerRules } from './types'
 import { ELEMENT_KEYS } from './types'
 import { checkElement, hasFail } from './rules'
@@ -137,6 +137,8 @@ export interface ProductRow {
   variant: string
   size: string
   facts: string
+  /** brand this GTIN is requested under (the request's brand) */
+  brandName?: string
 }
 export const emptyRow = (): ProductRow => ({ gtin: '', name: '', function: '', variant: '', size: '', facts: '' })
 
@@ -258,13 +260,31 @@ export function scopeWarnings(text: string, rows: ProductRow[], targets: string[
   return out
 }
 
+/** Why a row cannot join a request for `requestBrand`: its own brand, or the catalogue's brand for its GTIN, is another brand. '' when fine or when no brand is chosen yet. */
+export function brandConflict(r: ProductRow, requestBrand: string, knownBrand?: (gtin: string) => string | undefined): string {
+  if (!requestBrand) return ''
+  const other = [r.brandName?.trim(), knownBrand?.(r.gtin.trim())].find((b) => b && b.toLowerCase() !== requestBrand.toLowerCase())
+  return other ? `belongs to ${other}, this request is for ${requestBrand}` : ''
+}
+
+/** Split incoming rows: those that fit the request brand (stamped with it) and those rejected with the reason. */
+export function splitByBrand(rows: ProductRow[], requestBrand: string, knownBrand?: (gtin: string) => string | undefined): { accepted: ProductRow[]; rejected: { row: ProductRow; reason: string }[] } {
+  const accepted: ProductRow[] = []
+  const rejected: { row: ProductRow; reason: string }[] = []
+  for (const row of rows) {
+    const reason = brandConflict(row, requestBrand, knownBrand)
+    if (reason) rejected.push({ row, reason })
+    else accepted.push({ ...row, brandName: requestBrand })
+  }
+  return { accepted, rejected }
+}
 export interface RowIssue {
   index: number
   problems: string[]
 }
 
 /** R38 / R05 row checks: GTIN format, duplicates, missing function / variant / size (the last only when the group has several GTINs). */
-export function productIssues(rows: ProductRow[]): RowIssue[] {
+export function productIssues(rows: ProductRow[], requestBrand = '', knownBrand?: (gtin: string) => string | undefined): RowIssue[] {
   const out: RowIssue[] = []
   rows.forEach((r, i) => {
     const problems: string[] = []
@@ -274,6 +294,8 @@ export function productIssues(rows: ProductRow[]): RowIssue[] {
       const first = rows.findIndex((x) => x.gtin.trim() === r.gtin.trim())
       if (first !== i) problems.push(`duplicate of row ${first + 1}`)
     }
+    const other = brandConflict(r, requestBrand, knownBrand)
+    if (other) problems.push(other)
     if (rows.length > 1) {
       if (!r.function.trim()) problems.push('Function missing')
       if (!r.variant.trim()) problems.push('Variant missing')

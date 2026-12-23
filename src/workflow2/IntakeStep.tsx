@@ -1,15 +1,39 @@
 import { Fragment, useRef, useState } from 'react'
 import { MockTag } from '../components/MockTag'
-import { EXISTING_CATALOGUE, RETAILERS, SAMPLE_GROUPS, SAMPLE_NEW } from '../data/sampleDataW2'
+import { catalogueBrand, DEMO_BRAND, EXISTING_CATALOGUE, RETAILERS, SAMPLE_GROUPS, SAMPLE_NEW } from '../data/sampleDataW2'
 import { ELEMENT_KEYS, ELEMENT_LABELS } from '../domain/types'
 import { importProducts, parseProductList, PRODUCT_ACCEPT } from '../domain/importFile'
-import { classifyGroup, emptyRow, productIssues, WORK_LABELS, type WorkType } from '../domain/w2'
+import { classifyGroup, emptyRow, productIssues, splitByBrand, WORK_LABELS, type ProductRow, type WorkType } from '../domain/w2'
 import { missingSources, useW2 } from './store'
 import { SourceLibrary } from './SourceLibrary'
 import { outlineBtn, primaryBtn, StepFrame } from './ui'
+import { useBrands } from './useBrands'
 
 const cell = 'w-full rounded border border-slate-300 bg-white px-1.5 py-1 text-xs dark:border-slate-600 dark:bg-slate-950'
-const PASTE_HINT = 'One product per line: GTIN, Function, Variant, Size, Name\n0000000000048, Dry Spray, Vanilla, 150 ml, Sample Product A Dry Spray'
+const PASTE_HINT = 'One product per line: GTIN, Function, Variant, Size, Name[, Brand]\n0000000000048, Dry Spray, Vanilla, 150 ml, Sample Product A Dry Spray'
+
+/** The one brand this request is for. Everything else (GTINs, claims, guidelines) hangs off it. */
+function BrandPicker() {
+  const { s, d, products } = useW2()
+  const brands = useBrands()
+  const options = [...(brands ?? []), DEMO_BRAND]
+  const hasWork = products.length > 0 || s.sourceFiles.productInfo.length + s.sourceFiles.claims.length + s.sourceFiles.brand.length > 0
+  const change = (next: string) => {
+    if (next === s.brand) return
+    if (s.brand && hasWork && !window.confirm(`Changing brand clears the ${products.length} product${products.length === 1 ? '' : 's'} and the loaded sources (product information, claims, brand guidelines). Continue?`)) return
+    d({ type: 'setBrand', brand: next })
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
+      <label htmlFor="brand-select" className="text-sm font-semibold">Brand</label>
+      <select id="brand-select" value={s.brand} onChange={(e) => change(e.target.value)} className="min-w-64 rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-950">
+        <option value="">Choose a brand…</option>
+        {options.map((b) => <option key={b} value={b}>{b}</option>)}
+      </select>
+      <span className="text-xs text-slate-500 dark:text-slate-400">One brand per request: its GTINs, claims and brand guidelines stay together.</span>
+    </div>
+  )
+}
 
 function ProductsSection() {
   const { s, d, products } = useW2()
@@ -18,8 +42,21 @@ function ProductsSection() {
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string }[]>([])
   const [openFacts, setOpenFacts] = useState<number[]>([])
-  const issues = productIssues(products)
+  const issues = productIssues(products, s.brand, catalogueBrand)
   const shape = classifyGroup(products)
+  const noBrand = !s.brand
+  const demo = s.brand === DEMO_BRAND
+  const forBrand = EXISTING_CATALOGUE.filter((p) => p.brandName === s.brand)
+
+  /** Rows for another brand are rejected with the reason; the rest join the request under its brand. */
+  const admit = (rows: ProductRow[], origin: string, label: string) => {
+    const { accepted, rejected } = splitByBrand(rows, s.brand, catalogueBrand)
+    if (accepted.length) d({ type: 'addProducts', rows: accepted, origin })
+    return [
+      ...(accepted.length || !rejected.length ? [{ ok: true, text: `${label}: ${accepted.length} product row(s) added to the ${s.brand} request.` }] : []),
+      ...rejected.map((x) => ({ ok: false, text: `${label}: GTIN ${x.row.gtin || '(blank)'} rejected, ${x.reason}.` })),
+    ]
+  }
 
   const readFiles = async (list: FileList | File[]) => {
     setBusy(true)
@@ -27,8 +64,7 @@ function ProductsSection() {
     for (const f of Array.from(list)) {
       try {
         const r = await importProducts(f)
-        d({ type: 'addProducts', rows: r.rows, origin: `${r.format} file ${f.name}` })
-        out.push({ ok: true, text: `${f.name}: ${r.rows.length} product row(s) read (${r.format}).` })
+        out.push(...admit(r.rows, `${r.format} file ${f.name}`, f.name))
       } catch (e) {
         out.push({ ok: false, text: `${f.name}: ${e instanceof Error ? e.message : 'could not be read'}` })
       }
@@ -43,13 +79,13 @@ function ProductsSection() {
       setMsg([{ ok: false, text: 'Nothing to add: paste one product per line.' }])
       return
     }
-    d({ type: 'addProducts', rows, origin: 'pasted list' })
-    setMsg([{ ok: true, text: `${rows.length} product row(s) read from the pasted list.` }])
-    setPaste('')
+    const out = admit(rows, 'pasted list', 'Pasted list')
+    setMsg(out)
+    if (out.every((m) => m.ok)) setPaste('')
   }
 
   const addSampleNew = () => {
-    d({ type: 'addProducts', rows: [{ gtin: SAMPLE_NEW.gtin, name: SAMPLE_NEW.name, function: SAMPLE_NEW.function, variant: SAMPLE_NEW.variant, size: SAMPLE_NEW.size, facts: SAMPLE_NEW.productInfo }], origin: 'sample new product' })
+    d({ type: 'addProducts', rows: [{ gtin: SAMPLE_NEW.gtin, name: SAMPLE_NEW.name, function: SAMPLE_NEW.function, variant: SAMPLE_NEW.variant, size: SAMPLE_NEW.size, facts: SAMPLE_NEW.productInfo, brandName: DEMO_BRAND }], origin: 'sample new product' })
     if (!s.sources.claims.includes(SAMPLE_NEW.claims)) d({ type: 'source', key: 'claims', text: s.sources.claims.trim() ? `${s.sources.claims.trim()}\n${SAMPLE_NEW.claims}` : SAMPLE_NEW.claims })
     if (!s.sources.brand.trim()) d({ type: 'source', key: 'brand', text: SAMPLE_NEW.brand })
   }
@@ -64,15 +100,22 @@ function ProductsSection() {
       <div className="grid gap-3 lg:grid-cols-3">
         <div className="space-y-1.5">
           <p className="text-xs font-semibold">1 · Tick products from the ACOS data warehouse <MockTag kind="mocked" /></p>
-          <div className="flex flex-wrap gap-1">
-            {SAMPLE_GROUPS.map((g) => (
-              <button key={g.id} className={outlineBtn + ' !px-2 !py-0.5 !text-[11px]'} onClick={() => d({ type: 'loadGroup', gtins: g.gtins })}>
-                {g.label}
-              </button>
-            ))}
-          </div>
+          {demo && (
+            <div className="flex flex-wrap gap-1">
+              {SAMPLE_GROUPS.map((g) => (
+                <button key={g.id} className={outlineBtn + ' !px-2 !py-0.5 !text-[11px]'} onClick={() => d({ type: 'loadGroup', gtins: g.gtins })}>
+                  {g.label}
+                </button>
+              ))}
+            </div>
+          )}
+          {noBrand ? (
+            <p className="rounded border border-dashed border-slate-400 p-2 text-xs">Choose a brand first.</p>
+          ) : forBrand.length === 0 ? (
+            <p className="rounded border border-dashed border-slate-400 p-2 text-xs">No GTINs on file for this brand: paste or upload a list.</p>
+          ) : (
           <ul className="max-h-48 space-y-0.5 overflow-y-auto rounded border border-slate-200 p-1 dark:border-slate-700" aria-label="Data warehouse products">
-            {EXISTING_CATALOGUE.map((p) => (
+            {forBrand.map((p) => (
               <li key={p.gtin}>
                 <label className="flex cursor-pointer items-start gap-1.5 rounded px-1 py-0.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
                   <input type="checkbox" className="mt-0.5" checked={products.some((x) => x.gtin === p.gtin)} onChange={() => d({ type: 'toggleCatalogue', gtin: p.gtin })} aria-label={`${p.function} ${p.variant} ${p.size} ${p.gtin}`} />
@@ -84,18 +127,19 @@ function ProductsSection() {
               </li>
             ))}
           </ul>
+          )}
         </div>
 
         <div className="space-y-1.5">
           <label htmlFor="paste-products" className="text-xs font-semibold">2 · Paste a list</label>
           <textarea id="paste-products" value={paste} onChange={(e) => setPaste(e.target.value)} rows={5} placeholder={PASTE_HINT} className="w-full rounded border border-slate-300 bg-white p-2 font-mono text-xs dark:border-slate-600 dark:bg-slate-950" />
-          <button className={outlineBtn + ' !text-xs'} disabled={!paste.trim()} onClick={addPasted}>Add pasted rows</button>
+          <button className={outlineBtn + ' !text-xs'} disabled={!paste.trim() || noBrand} onClick={addPasted}>Add pasted rows</button>
         </div>
 
         <div className="space-y-1.5">
           <p className="text-xs font-semibold">3 · Upload Excel or CSV</p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">Columns: GTIN, Function, Variant, Size, Name (header optional). Any extra column becomes a fact for that GTIN.</p>
-          <button className={outlineBtn + ' !text-xs'} disabled={busy} onClick={() => file.current?.click()}>{busy ? 'Reading…' : 'Upload product list'}</button>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Columns: GTIN, Function, Variant, Size, Name, Brand (header and Brand optional). Rows for another brand are rejected. Any extra column becomes a fact for that GTIN.</p>
+          <button className={outlineBtn + ' !text-xs'} disabled={busy || noBrand} onClick={() => file.current?.click()}>{busy ? 'Reading…' : 'Upload product list'}</button>
           <input
             ref={file}
             type="file"
@@ -109,8 +153,8 @@ function ProductsSection() {
             }}
           />
           <div className="flex flex-wrap gap-1.5 pt-1">
-            <button className={outlineBtn + ' !text-xs'} onClick={() => d({ type: 'addProducts', rows: [emptyRow()], origin: 'blank row' })}>Add blank row</button>
-            <button className={outlineBtn + ' !text-xs'} onClick={addSampleNew}>Add sample new product</button>
+            <button className={outlineBtn + ' !text-xs'} disabled={noBrand} onClick={() => d({ type: 'addProducts', rows: [emptyRow()], origin: 'blank row' })}>Add blank row</button>
+            {demo && <button className={outlineBtn + ' !text-xs'} onClick={addSampleNew}>Add sample new product</button>}
             <button className={outlineBtn + ' !text-xs'} disabled={!products.length} onClick={() => { setMsg([]); d({ type: 'clearProducts' }) }}>Clear all</button>
           </div>
         </div>
@@ -129,7 +173,7 @@ function ProductsSection() {
       ) : (
         <>
           <div className="rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:border-blue-800 dark:bg-blue-950" role="status" aria-label="Group classification">
-            <b>{shape.label}</b>
+            <b>{shape.label}</b> <span className="text-xs font-medium text-slate-600 dark:text-slate-300">· Brand: {s.brand || 'not chosen'}</span>
             {shape.detail && <span className="block text-xs text-slate-600 dark:text-slate-300">{shape.detail}</span>}
           </div>
           <div className="overflow-x-auto">
@@ -210,6 +254,7 @@ export function IntakeStep() {
         </div>
       )}
 
+      <BrandPicker />
       <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
         <label htmlFor="retailer-select" className="text-sm font-semibold">Retailer</label>
         <select id="retailer-select" value={s.retailerId ?? ''} onChange={(e) => e.target.value && d({ type: 'retailer', id: e.target.value })} className="min-w-64 rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-950">

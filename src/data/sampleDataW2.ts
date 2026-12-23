@@ -1,4 +1,4 @@
-/**
+﻿/**
  * SAMPLE DATA for Workflow 2 (end-to-end request, process map v10).
  * Invented, neutral content only. Edit here to change what "Load sample" fills in.
  * Source-of-truth text uses a simple line format (see the hints in the intake screen):
@@ -109,9 +109,13 @@ export interface ExistingProduct extends SampleSources {
   variant: string
   size: string
   lastSubmitted: string
+  /** brand this GTIN belongs to (matches a folder name in the library, or DEMO_BRAND) */
+  brandName: string
   /** content currently live / last submitted, per element (may be thin or non-compliant on purpose) */
   existing: Partial<Record<ElementKey, string>>
 }
+
+export const DEMO_BRAND = 'Demo (sample brand)'
 
 const CLAIMS_BODY = ['Gentle on skin', 'Moisturising formula', 'Dermatologist tested', 'Not approved: Clinically proven to heal dry skin', 'Not approved: 100% natural'].join('\n')
 const CLAIMS_DEO = ['Gentle on skin', 'Dermatologist tested', 'Not approved: 24-hour protection guaranteed', 'Not approved: 100% natural'].join('\n')
@@ -124,6 +128,7 @@ function bodyWash(gtin: string, variant: string, size: string, scent: string, ex
     variant,
     size,
     lastSubmitted,
+    brandName: DEMO_BRAND,
     productInfo: [
       'Product name: Sample Product A',
       'Product type: Moisturising body wash',
@@ -153,6 +158,7 @@ export const EXISTING_CATALOGUE: ExistingProduct[] = [
     variant,
     size: '15 sticks',
     lastSubmitted: '2026-10-01',
+    brandName: 'Knorr',
     productInfo: '',
     claims: '',
     brand: '',
@@ -184,6 +190,7 @@ export const EXISTING_CATALOGUE: ExistingProduct[] = [
     variant: 'Fruity',
     size: '250 ml',
     lastSubmitted: '2026-08-02',
+    brandName: DEMO_BRAND,
     productInfo: [
       'Product name: Sample Product C',
       'Product type: Nourishing shampoo',
@@ -209,6 +216,7 @@ export const EXISTING_CATALOGUE: ExistingProduct[] = [
     variant: 'Vanilla',
     size: '150 ml',
     lastSubmitted: '2026-09-30',
+    brandName: DEMO_BRAND,
     productInfo: [
       'Product name: Sample Product A',
       'Product type: Dry spray deodorant',
@@ -230,6 +238,7 @@ export const EXISTING_CATALOGUE: ExistingProduct[] = [
     variant: 'Vanilla',
     size: '50 g',
     lastSubmitted: '2026-09-30',
+    brandName: DEMO_BRAND,
     productInfo: [
       'Product name: Sample Product A',
       'Product type: Deodorant stick',
@@ -260,10 +269,12 @@ export const SAMPLE_GROUPS: { id: string; label: string; gtins: string[] }[] = [
   { id: 'shape4', label: 'Shape 4 · Mixed', gtins: ['0000000000017', '0000000000086', '0000000000048', '0000000000062'] },
 ]
 
-export const catalogueRow = (p: ExistingProduct): ProductRow => ({ gtin: p.gtin, name: p.name, function: p.function, variant: p.variant, size: p.size, facts: p.productInfo })
+export const catalogueRow = (p: ExistingProduct): ProductRow => ({ gtin: p.gtin, name: p.name, function: p.function, variant: p.variant, size: p.size, facts: p.productInfo, brandName: p.brandName })
 export const REJECTION_REASONS = [
   { id: 'content', label: 'Content issue', routed: 'Routed back to 00 Intake (content is reworked)' },
   { id: 'attribute', label: 'Attribute issue', routed: 'Routed to PIM (outside this prototype); nothing to resend here' },
   { id: 'technical', label: 'Technical issue', routed: 'Resend from 08 (no content change)' },
 ] as const
 
+/** Brand the data warehouse holds this GTIN under (undefined when unknown). */
+export const catalogueBrand = (gtin: string): string | undefined => EXISTING_CATALOGUE.find((p) => p.gtin === gtin)?.brandName
