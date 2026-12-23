@@ -1,3 +1,5 @@
+import type { CompiledRules } from './textRules'
+
 export type ElementKey =
   | 'title'
   | 'highlight'
@@ -73,6 +75,8 @@ export interface RetailerRules {
   limits: Record<ElementKey, Limit>
   avoidTerms: string[]
   notes: { id: string; text: string }[]
+  /** machine-checked text rules read from the "Mandatory - …" / "Recommended - …" lines (library retailers only) */
+  compiled?: CompiledRules
 }
 
 export interface Element {

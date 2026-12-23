@@ -2,6 +2,7 @@
 import type { Check, Claim, ElementKey, Fact, Guideline, Limit, RetailerRules } from './types'
 import { ELEMENT_KEYS } from './types'
 import { checkElement, hasFail } from './rules'
+import { compileTextRules } from './textRules'
 
 export type Actor = 'Unilever' | 'Orchestration' | 'People' | 'GCOS' | 'Syndigo' | 'Measurement'
 export type WorkType = 'new' | 'enhance' | 'partial'
@@ -67,10 +68,19 @@ export function parseClaims(text: string): Claim[] {
   })
 }
 
+/** Brand lines that name words to keep out: "Avoid: a, b", "Do not use: a, b", `Never say "a"`, "Don't use a or b". Free-text guidance is context only; it cannot be checked by machine. */
+const BRAND_BAN = /^(?:avoid\w*|(?:do not|don'?t|never|must not|should not)\s+(?:use|say|write|include|mention))\s*:?\s*(.+)$/i
+function bannedTerms(raw: string): string[] {
+  const terms = splitTerms(raw.replace(/\s+or\s+/gi, ',').replace(/[“”"']/g, '').replace(/[.]+$/, ''))
+  // a long sentence is guidance, not a word list
+  return terms.length <= 15 && terms.every((t) => t.split(/\s+/).length <= 5) ? terms : []
+}
+
 export function parseGuidelines(text: string): Guideline[] {
   return lines(text).map((l, i) => {
-    const m = l.match(/^avoid\w*\s*:\s*(.+)$/i)
-    return m ? { id: `g${i + 1}`, text: `Avoid: ${m[1]}`, avoidTerms: splitTerms(m[1]) } : { id: `g${i + 1}`, text: l, avoidTerms: [] }
+    const m = l.match(BRAND_BAN)
+    const terms = m ? bannedTerms(m[1]) : []
+    return terms.length ? { id: `g${i + 1}`, text: `Avoid: ${terms.join(', ')}`, avoidTerms: terms } : { id: `g${i + 1}`, text: l, avoidTerms: [] }
   })
 }
 
@@ -100,7 +110,9 @@ export function parseRetailer(text: string, id: string, name: string): RetailerR
     }
     notes.push({ id: `r${i + 1}`, text: l })
   })
-  return { id, name, limits, avoidTerms: avoid, notes }
+  const compiled = compileTextRules(lines(text))
+  // a bullet-count rule ("4 or more") also implies the minimum bullet slots
+  return { id, name, limits, avoidTerms: avoid, notes, compiled: compiled.textRules.length || compiled.countRules.length || compiled.crossRules.length || compiled.manual.length ? compiled : undefined }
 }
 
 export function parseSources(p: { productInfo: string; claims: string; brand: string; retailerText: string; retailerId: string; retailerName: string; fallbackName: string }): ParsedSources {
@@ -335,6 +347,28 @@ export interface Validation {
   failCount: number
 }
 
+/** Package-level retailer rules: bullet counts, rules that compare elements, and the rules only a person can judge. */
+export function packageChecks(content: ContentW2, src: ParsedSources, keys: ElementKey[]): Check[] {
+  const c = src.rules.compiled
+  if (!c) return []
+  const out: Check[] = []
+  const texts = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, content[k].text])) as Record<ElementKey, string>
+  const bullets = ELEMENT_KEYS.filter((k) => k.startsWith('bullet') && texts[k].trim()).length
+  if (keys.some((k) => k.startsWith('bullet'))) {
+    for (const r of c.countRules) {
+      const need = Math.min(r.max, 6)
+      if (bullets < r.min || bullets > need) out.push({ id: `cnt-${r.id}`, label: 'Bullet count', status: r.severity, detail: `${bullets} bullet(s), expected ${r.min}${r.max > r.min ? `–${r.max}` : ''}. (${r.source})` })
+    }
+  }
+  for (const r of c.crossRules) {
+    const why = r.test(texts)
+    if (why) out.push({ id: `x-${r.id}`, label: 'Retailer rule', status: r.severity, detail: `${why[0].toUpperCase()}${why.slice(1)}. (${r.source})` })
+  }
+  const manual = c.manual.filter((m) => m.keys.some((k) => keys.includes(k)))
+  if (manual.length) out.push({ id: 'manual', label: 'Human review', status: 'warn', detail: `${manual.length} retailer rule(s) cannot be checked by machine; confirm them at review: ${manual.map((m) => m.source).join(' | ')}` })
+  return out
+}
+
 /** 05 Pre-send validation (R20): mandatory fields, limits, avoid terms, GTIN, version. */
 export function validate(
   content: ContentW2,
@@ -353,6 +387,7 @@ export function validate(
       ? { id: 'ret', label: 'Retailer', status: 'pass', detail: meta.retailer }
       : { id: 'ret', label: 'Retailer', status: 'fail', detail: 'No retailer selected.' },
     { id: 'ver', label: 'Version', status: 'pass', detail: `Version ${meta.version}` },
+    ...packageChecks(content, src, keys),
   ]
   const failCount = Object.values(perElement).filter((c) => c && hasFail(c)).length + pkg.filter((c) => c.status === 'fail').length
   return { perElement, pkg, failing: failCount > 0, failCount }

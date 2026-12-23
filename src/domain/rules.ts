@@ -1,5 +1,6 @@
 ﻿import type { Check, Claim, ElementKey, Elements, Guideline, RetailerRules } from './types'
 import { ELEMENT_KEYS } from './types'
+import { textViolations } from './textRules'
 
 /** Pure checks over text + rules + claims. Re-run on every render, so edits update live. */
 export function checkElement(
@@ -34,6 +35,13 @@ export function checkElement(
       ? { id: 'avoid', label: 'Avoid-terms', status: 'fail', detail: hits.map((h) => `"${h.t}" (${h.src})`).join(', ') }
       : { id: 'avoid', label: 'Avoid-terms', status: 'pass', detail: 'No avoided terms found.' },
   )
+
+  const tr = rules.compiled?.textRules ?? []
+  if (tr.length && len > 0) {
+    const v = textViolations(tr, key, text)
+    for (const { rule, why } of v) out.push({ id: `rule-${rule.id}`, label: 'Retailer rule', status: rule.severity, detail: `${why[0].toUpperCase()}${why.slice(1)}. (${rule.source})` })
+    if (!v.length) out.push({ id: 'rules', label: 'Retailer rules', status: 'pass', detail: `${tr.filter((r) => r.keys.includes(key)).length} retailer text rule(s) met.` })
+  }
 
   const bad = claims.filter((c) => !c.approved && c.phrases.some((p) => lower.includes(p.toLowerCase())))
   out.push(
