@@ -116,13 +116,17 @@ export function SourceLibrary() {
   }, [])
   useEffect(() => {
     setLib(null)
+    setResult([])
     if (brand) void fetchBrand(brand)
   }, [brand, fetchBrand])
 
-  /** The four inputs. A library retailer replaces the retailer card with its shared folder. */
+  /** The four inputs. Product info, claims and brand guidelines come from the brand folder; retailer guidelines always come from the shared Retailers folder (never a brand folder). */
   const cards: Card[] = ORDER.flatMap((category): Card[] => {
-    const useRet = category === 'retailer-guidelines' && !!ret
-    if (useRet) return [{ ...ret!, title: `Retailer guidelines · ${retailer!.name}`, dest: `/sot/retailers/${encodeURIComponent(retailer!.library!)}/${category}`, folder: `Retailers/${retailer!.library}/${category}` }]
+    if (category === 'retailer-guidelines') {
+      if (!retailer) return []
+      if (ret) return [{ ...ret, title: `Retailer guidelines · ${retailer.name}`, dest: `/sot/retailers/${encodeURIComponent(retailer.library!)}/${category}`, folder: `Retailers/${retailer.library}/${category}` }]
+      return [{ category, files: [], latest: null, title: `Retailer guidelines · ${retailer.name}`, folder: `Retailers/${retailer.library ?? '(sample retailer, no folder)'}` }]
+    }
     const c = lib?.categories.find((x) => x.category === category)
     if (c) return [{ ...c, dest: `/sot/${encodeURIComponent(brand)}/${category}`, folder: `${brand}/${category}` }]
     return unavailable ? [{ category, files: [], latest: null, folder: category }] : []

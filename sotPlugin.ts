@@ -1,7 +1,7 @@
 /**
  * Source-of-truth library: serves brand folders from disk to the prototype.
  *
- *   <root>/<Brand>/product-information | claims | brand-guidelines | retailer-guidelines/<files>
+ *   <root>/<Brand>/product-information | claims | brand-guidelines/<files>   (retailer guidelines are NOT per brand, see Retailers below)
  *
  * Root defaults to the folder that contains this project (Unilever_Prototype); override with ACOS_SOT_ROOT.
  * Endpoints (dev and preview server only). GET is read-only; POST saves an uploaded file into a category folder (never overwrites):
@@ -18,7 +18,7 @@ import path from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Plugin } from 'vite'
 
-export const CATEGORIES = ['product-information', 'claims', 'brand-guidelines', 'retailer-guidelines'] as const
+export const CATEGORIES = ['product-information', 'claims', 'brand-guidelines'] as const
 const IGNORE = /^(readme|\.|~\$|thumbs\.db|desktop\.ini)/i
 const MIME: Record<string, string> = {
   pdf: 'application/pdf',
