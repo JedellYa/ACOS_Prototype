@@ -1,9 +1,10 @@
-﻿import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useState, type ReactNode } from 'react'
+﻿import { createContext, useCallback, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from 'react'
 import { templateAdapter } from '../adapters/templateGeneration'
 import { catalogueBrand, catalogueRow, EXISTING_CATALOGUE, REJECTION_REASONS, RETAILERS } from '../data/sampleDataW2'
 import type { ElementKey } from '../domain/types'
 import { ELEMENT_KEYS } from '../domain/types'
 import {
+  type PieceW2,
   emptyContent,
   parseSources,
   productIssues,
@@ -147,6 +148,7 @@ export type W2Action =
   | { type: 'uploadProvider' }
   | { type: 'exception'; gtin?: string; key: ElementKey; on: boolean }
   | { type: 'edit'; key: ElementKey; text: string; gtins: string[]; mark: boolean }
+  | { type: 'regenerated'; gtin: string; key: ElementKey; piece: PieceW2 }
   | { type: 'comment'; gtin?: string; text: string }
   | { type: 'sendBack'; to: StepId; why: string; gtin?: string }
   | { type: 'approve'; gtins: string[] }
@@ -378,6 +380,25 @@ function reducer(s: W2State, a: W2Action): W2State {
       })
       return changed.length ? { ...s, items, log } : s
     }
+    case 'regenerated': {
+      const cur = itemOf(s, a.gtin)
+      if (!cur.content || cur.locked) return s
+      return {
+        ...s,
+        items: {
+          ...s.items,
+          [a.gtin]: {
+            ...cur,
+            content: { ...cur.content, [a.key]: a.piece },
+            exceptions: cur.exceptions.filter((k) => k !== a.key),
+            overrides: cur.overrides.filter((k) => k !== a.key),
+            clientConfirmed: false,
+            recheck: cur.recheck + 1,
+          },
+        },
+        log: withLog(s, 'Orchestration', '04', `Regenerated ${a.key} only; the other elements are untouched; checks re-run`, a.gtin),
+      }
+    }
     case 'comment': {
       const g = act(a.gtin)
       const cur = itemOf(s, g)
@@ -496,10 +517,12 @@ interface Ctx {
   generating: boolean
   /** 'active': the open GTIN; 'all': every GTIN whose version is not locked */
   generate: (mode?: 'active' | 'all') => Promise<void>
+  /** Rewrites one element of the open GTIN, leaving the rest of the package alone. Resolves to whether the wording changed. */
+  regenerateField: (key: ElementKey) => Promise<{ changed: boolean }>
   approveAllPassing: () => void
   reset: () => void
 }
-const C = createContext<Ctx | null>(null)
+const C =createContext<Ctx | null>(null)
 
 export function W2Provider({ children }: { children: ReactNode }) {
   const [s, d] = useReducer(reducer, undefined, load)
@@ -608,6 +631,21 @@ export function W2Provider({ children }: { children: ReactNode }) {
     [products, activeGtin, s.items, s.workType, s.partialKeys, parsedBy, sharedParsed, retailer?.agent],
   )
 
+  const attempts = useRef<Record<string, number>>({})
+  const regenerateField = useCallback(
+    async (key: ElementKey) => {
+      const it = s.items[activeGtin]
+      if (!it?.content || it.locked) return { changed: false }
+      const id = `${activeGtin}:${key}`
+      attempts.current[id] = (attempts.current[id] ?? 0) + 1
+      const current = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, it.content![k].text])) as Record<ElementKey, string>
+      const piece = await templateAdapter.regenerateElement({ sources: parsedBy[activeGtin] ?? sharedParsed, key, current, attempt: attempts.current[id] })
+      d({ type: 'regenerated', gtin: activeGtin, key, piece })
+      return { changed: piece.text !== current[key] }
+    },
+    [s.items, activeGtin, parsedBy, sharedParsed],
+  )
+
   const approveAllPassing = useCallback(() => {
     d({ type: 'approve', gtins: products.filter((p) => !s.items[p.gtin]?.locked && !blockedWhy(p.gtin)).map((p) => p.gtin) })
   }, [products, s.items, blockedWhy])
@@ -637,10 +675,11 @@ export function W2Provider({ children }: { children: ReactNode }) {
       blockedWhy,
       generating,
       generate,
+      regenerateField,
       approveAllPassing,
       reset,
     }),
-    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, approveAllPassing, reset],
+    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, regenerateField, approveAllPassing, reset],
   )
   return <C.Provider value={value}>{children}</C.Provider>
 }

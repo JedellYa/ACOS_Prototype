@@ -14,6 +14,8 @@ export interface W2GenerationInput {
 /** Seam for a real retailer agent / Brand Brain. The prototype ships only the template version below. */
 export interface W2GenerationAdapter {
   generate(input: W2GenerationInput): Promise<ContentW2>
+  /** Rewrites one element only. `current` is the whole package (other elements are read, never changed); `attempt` 1, 2, … asks for another wording. */
+  regenerateElement(input: { sources: ParsedSources; key: ElementKey; current: Record<ElementKey, string>; attempt: number }): Promise<PieceW2>
 }
 
 const cap = (s: string) => (s && !(s.length > 1 && s[1] === s[1].toUpperCase() && s[1] !== s[1].toLowerCase()) ? s.charAt(0).toUpperCase() + s.slice(1) : s)
@@ -43,7 +45,7 @@ interface Cand {
  * and cross-element rule wins. When none passes, the closest one is kept so the failing check tells the reviewer why.
  * Source facts and claims that would break a content rule for this element are never used.
  */
-function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>): PieceW2 {
+function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>, attempt = 0): PieceW2 {
   const max = s.rules.limits[key].max
   const tr = s.rules.compiled?.textRules ?? []
   const cross = (s.rules.compiled?.crossRules ?? []).filter((r) => r.severity === 'fail')
@@ -160,13 +162,21 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     return checks.filter((c) => c.status === 'fail').length + x + dup + (cut ? 0.2 : 0) + checks.filter((c) => c.status === 'warn').length * 0.01
   }
   let best: { text: string; refs: (string | undefined)[]; sc: number } | null = null
+  const all: { text: string; refs: (string | undefined)[]; sc: number }[] = []
   for (const c of cands) {
     const fitted = (key === 'description' ? fitSentences : fit)(c.text, max)
     const text = conform(tr, key, fitted)
     if (!text) continue
     const sc = score(text, fitted.length < c.text.length)
+    all.push({ text, refs: c.refs, sc })
     if (!best || sc < best.sc) best = { text, refs: c.refs, sc }
-    if (sc < 0.1) break // fails nothing and nothing was cut: only warnings at most
+    if (attempt === 0 && sc < 0.1) break // fails nothing and nothing was cut: only warnings at most
+  }
+  // "Regenerate this field": step through the other wordings that fail no more checks than the best one
+  if (attempt > 0 && best) {
+    const floor = Math.floor(best.sc)
+    const pool = all.filter((c, i) => Math.floor(c.sc) === floor && all.findIndex((x) => x.text === c.text) === i).sort((a, b) => a.sc - b.sc)
+    best = pool[attempt % pool.length]
   }
   if (!best) return { text: '', sourceRefs: [], action: 'empty' }
   const noteRe = key === 'title' ? /title/i : key === 'highlight' ? /highlight/i : key.startsWith('bullet') ? /bullet|feature/i : key === 'description' ? /description/i : /keyword/i
@@ -191,5 +201,9 @@ export const templateAdapter: W2GenerationAdapter = {
       built[k] = out[k].text
     }
     return out
+  },
+  async regenerateElement({ sources, key, current, attempt }) {
+    await delay(600)
+    return build(key, sources, current, attempt)
   },
 }

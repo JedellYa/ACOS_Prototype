@@ -26,7 +26,8 @@ function ActionBadge({ a }: { a: PieceAction }) {
 const SCOPE_ORDER: ScopeId[] = ['this', 'function', 'variant', 'functionVariant', 'all', 'selected']
 
 function Row({ k, mode }: { k: ElementKey; mode: 'preflight' | 'edit' }) {
-  const { d, parsed, requiredKeys, item, products, activeGtin, itemOf } = useW2()
+  const { d, parsed, requiredKeys, item, products, activeGtin, itemOf, regenerateField } = useW2()
+  const [regen, setRegen] = useState<'idle' | 'busy' | 'same' | 'done'>('idle')
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [scope, setScope] = useState<ScopeId>('this')
@@ -125,6 +126,22 @@ function Row({ k, mode }: { k: ElementKey; mode: 'preflight' | 'edit' }) {
             {item.exceptions.includes(k) ? 'Withdraw claim exception' : 'Send claim exception to reviewer → grant'}
           </button>
         )}
+        {mode === 'preflight' && inScope && hasFail(checks) && piece.action !== 'provider' && (
+          <button
+            className={outlineBtn + ' !py-0.5 !text-xs'}
+            disabled={item.locked || regen === 'busy'}
+            title={item.locked ? 'Version is locked' : 'Rewrite only this field; the other fields stay as they are'}
+            onClick={async () => {
+              setRegen('busy')
+              const r = await regenerateField(k)
+              setRegen(r.changed ? 'done' : 'same')
+            }}
+          >
+            {regen === 'busy' ? 'Regenerating…' : `Regenerate ${ELEMENT_LABELS[k].toLowerCase()} only`}
+          </button>
+        )}
+        {regen === 'same' && <span role="status" className="self-center text-[11px] text-amber-800 dark:text-amber-300">No other wording is possible from the loaded sources. Add source data, or edit the text in step 06.</span>}
+        {regen === 'done' && <span role="status" className="self-center text-[11px] text-slate-500">Rewritten; checks re-run. Other fields untouched.</span>}
         {mode === 'edit' &&
           (editing ? (
             <>
