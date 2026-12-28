@@ -7,6 +7,7 @@ import { ELEMENT_KEYS, ELEMENT_LABELS, type ElementKey } from '../domain/types'
 import { checksFor, SCOPE_LABELS, scopeTargets, scopeWarnings, type PieceAction, type ScopeId } from '../domain/w2'
 import { StatusDot } from './GroupBar'
 import { GroupMatrix } from './GroupMatrix'
+import { RetailerCompare } from './RetailerCompare'
 import { useW2, type RegenResult } from './store'
 import { Continue, outlineBtn, primaryBtn, StepFrame } from './ui'
 
@@ -171,6 +172,7 @@ export function PreflightStep() {
   const score = allChecks.length ? Math.round((allChecks.filter((c) => c.status === 'pass').length / allChecks.length) * 100) : 0
   return (
     <StepFrame id="04" refs={['R14', 'R13']}>
+      <RetailerCompare step="04" />
       <GroupMatrix />
       <div className="grid gap-3 sm:grid-cols-3">
         <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
@@ -274,7 +276,7 @@ export function ValidateStep() {
 }
 
 export function ApprovalStep() {
-  const { d, validation, item, products, activeGtin, itemOf, blockedWhy, approveAllPassing } = useW2()
+  const { d, validation, item, products, activeGtin, itemOf, blockedWhy, approveAllPassing, multi, lanesView, approveAllLanes } = useW2()
   const [comment, setComment] = useState('')
   if (!item.content || !validation) return <p className="text-sm">No content package yet for this GTIN.</p>
   const group = products.length > 1
@@ -284,6 +286,7 @@ export function ApprovalStep() {
   const lockedCount = products.filter((p) => itemOf(p.gtin).locked).length
   return (
     <StepFrame id="06">
+      <RetailerCompare step="06" />
       <GroupMatrix />
       <p className="text-sm text-slate-600 dark:text-slate-300">
         The copywriter reviews and edits; the client approves where needed. Edits and comments go back to 05 and are re-checked. Approval locks version {item.version}; approved copy is kept for reuse.
@@ -348,6 +351,20 @@ export function ApprovalStep() {
             {lockedCount > 0 && <Continue to="07" label={`${lockedCount} approved: publish adapters`} />}
           </div>
           <p className="text-xs text-slate-500">GTINs that fail validation are left out; they do not block the others.</p>
+        </section>
+      )}
+      {multi && (
+        <section className="space-y-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" aria-label="Approval across retailers">
+          <h3 className="text-sm font-semibold">Approval across retailers</h3>
+          <p className="text-xs text-slate-500">Each retailer lane is approved and locked on its own; locking one does not lock the others.</p>
+          <ul className="space-y-0.5 text-xs">
+            {lanesView.map((lv) => {
+              const locked = products.filter((p) => lv.items[p.gtin]?.locked).length
+              const ready = products.filter((p) => { const it = lv.items[p.gtin]; const v = lv.validations[p.gtin]; return !!it?.content && !!v && !it.locked && !v.failing && !(it.clientRequired && !it.clientConfirmed) }).length
+              return <li key={lv.id}><b>{lv.id === 'baseline' ? 'Generic' : lv.name}</b>: {locked}/{products.length} locked · {ready} ready to approve · {lv.failCount} failing check(s)</li>
+            })}
+          </ul>
+          <button className={primaryBtn} disabled={lanesView.every((lv) => products.every((p) => { const it = lv.items[p.gtin]; const v = lv.validations[p.gtin]; return !it?.content || !v || it.locked || v.failing || (it.clientRequired && !it.clientConfirmed) }))} onClick={approveAllLanes}>Approve all passing in every lane</button>
         </section>
       )}
     </StepFrame>

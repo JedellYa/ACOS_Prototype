@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { RETAILERS } from '../data/sampleDataW2'
 import type { Actor, StepId } from '../domain/w2'
 import { useW2 } from './store'
 
@@ -45,6 +46,9 @@ export const STEP_META: Record<StepId, StepMeta> = {
 
 export function StepFrame({ id, children, refs }: { id: StepId; children: ReactNode; refs?: string[] }) {
   const m = STEP_META[id]
+  const { multi, s } = useW2()
+  const shared = ['00', '01', '02'].includes(id)
+  const laneName = s.retailerId === 'baseline' ? 'Generic (all other retailers)' : (RETAILERS.find((r) => r.id === s.retailerId)?.name ?? '')
   return (
     <section aria-label={`Step ${id} ${m.title}`} className="space-y-4">
       <header>
@@ -57,6 +61,7 @@ export function StepFrame({ id, children, refs }: { id: StepId; children: ReactN
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
           {m.actors.map((a) => <Actor_ key={a} a={a} />)}
           <span className="text-slate-500 dark:text-slate-400">→ {m.output}</span>
+          {multi && (shared ? <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">shared by all retailers</span> : <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-semibold text-blue-900 dark:bg-blue-950 dark:text-blue-200">Retailer lane: {laneName}</span>)}
         </div>
       </header>
       {children}

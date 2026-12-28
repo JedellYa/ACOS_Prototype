@@ -24,7 +24,7 @@ interface LibBrand {
   categories: LibCategory[]
 }
 /** One input (product info, claims, brand, retailer) with the folder it reads from and saves to. */
-type Card = LibCategory & { title?: string; dest?: string; folder: string }
+type Card = LibCategory & { key: string; title?: string; dest?: string; folder: string; /** retailer id when this card is one retailer lane's guidelines */ lane?: string }
 
 const FIELD: Record<string, { field: SourceKey; label: string }> = {
   'product-information': { field: 'productInfo', label: 'Product information' },
@@ -33,6 +33,7 @@ const FIELD: Record<string, { field: SourceKey; label: string }> = {
   'retailer-guidelines': { field: 'retailer', label: 'Retailer guidelines' },
 }
 const ORDER = Object.keys(FIELD)
+const MANUAL = '*manual'
 const MAX_BYTES = 60 * 1024 * 1024
 const mb = (n: number) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
 const day = (t: number) => new Date(t).toISOString().slice(0, 10)
@@ -41,33 +42,35 @@ type Status = { ok: boolean; text: string }
 /** Primary way to fill the sources of truth: pick a brand, take the latest files from its folders, or upload new ones into them. */
 export function SourceLibrary() {
   const { s, d, products } = useW2()
-  const retailer = RETAILERS.find((r) => r.id === s.retailerId)
+  // one guidelines card per chosen retailer (each retailer is its own lane)
+  const lanes = s.retailerIds.map((id) => RETAILERS.find((r) => r.id === id)).filter((r): r is (typeof RETAILERS)[number] => !!r)
+  const laneText = (id: string) => (id === s.retailerId ? s.sources.retailer : (s.lanes[id]?.retailerText ?? ''))
+  const laneFiles = (id: string) => (id === s.retailerId ? s.sourceFiles.retailer : (s.lanes[id]?.retailerFiles ?? []))
   const brands = useBrands()
   // the request's brand picks the folder; the demo brand has none, so its cards are session-only
   const demo = s.brand === DEMO_BRAND
   const brand = demo ? '' : s.brand
   const [lib, setLib] = useState<LibBrand | null>(null)
-  const [retRaw, setRet] = useState<(LibCategory & { for: string }) | null>(null)
+  const [retRaw, setRet] = useState<Record<string, LibCategory>>({})
   const [error, setError] = useState('')
   const [picked, setPicked] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Status[]>([])
-  const autoDone = useRef('')
+  const autoDone = useRef<Record<string, string>>({})
   const keepPick = useRef<Record<string, string[]> | null>(null)
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
-  // a listing only counts for the retailer it was fetched for (it can lag one render behind a retailer change)
-  const ret = retRaw && retRaw.for === retailer?.id ? retRaw : null
+  const retailerKey = s.retailerIds.join(',')
   const unavailable = brands !== null && brands.length === 0
   const sessionOnly = unavailable || demo
 
-  /** Read one library file into a source box. */
+  /** Read one library file into a source box (a retailer lane's guidelines when `lane` is given). */
   const loadOne = useCallback(
-    async (f: LibFile, field: SourceKey, label: string): Promise<Status> => {
+    async (f: LibFile, field: SourceKey, label: string, lane?: string): Promise<Status> => {
       if (f.size > MAX_BYTES) return { ok: false, text: `${label}: ${f.name} is ${mb(f.size)}, too large to read in the browser. Upload a smaller export instead.` }
       try {
         const blob = await (await fetch(f.url)).blob()
         const r = await importFile(new File([blob], f.name), field)
-        d({ type: 'addFile', key: field, name: f.name, format: r.format, text: r.text })
+        d({ type: 'addFile', key: field, name: f.name, format: r.format, text: r.text, lane })
         return { ok: true, text: `${label}: ${f.name} (${r.format}) loaded.` }
       } catch (e) {
         return { ok: false, text: `${label}: ${f.name}: ${e instanceof Error ? e.message : 'could not be read'}` }
@@ -76,13 +79,21 @@ export function SourceLibrary() {
     [d],
   )
 
-  const fetchRet = useCallback(() => {
-    if (!retailer?.library) return Promise.resolve()
-    return fetch(`/sot/retailers/${encodeURIComponent(retailer.library)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('no library'))))
-      .then((j: LibCategory) => setRet({ for: retailer.id, category: 'retailer-guidelines', files: j.files, latest: j.latest }))
-      .catch(() => setError('The retailer guideline library is not available here.'))
-  }, [retailer?.id, retailer?.library]) // eslint-disable-line react-hooks/exhaustive-deps
+  /** List the library folders of the chosen retailers (only `id` when given). */
+  const fetchRet = useCallback(
+    (id?: string) => {
+      const targets = s.retailerIds.map((x) => RETAILERS.find((r) => r.id === x)).filter((r) => r?.library && (!id || r.id === id))
+      return Promise.all(
+        targets.map((r) =>
+          fetch(`/sot/retailers/${encodeURIComponent(r!.library!)}`)
+            .then((x) => (x.ok ? x.json() : Promise.reject(new Error('no library'))))
+            .then((j: LibCategory) => setRet((p) => ({ ...p, [r!.id]: { category: 'retailer-guidelines', files: j.files, latest: j.latest } })))
+            .catch(() => setError('The retailer guideline library is not available here.')),
+        ),
+      ).then(() => undefined)
+    },
+    [retailerKey], // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const fetchBrand = useCallback(
     (name: string) =>
       fetch(`/sot/${encodeURIComponent(name)}`)
@@ -92,19 +103,25 @@ export function SourceLibrary() {
     [],
   )
 
-  // Retailer guidelines are shared by all brands: pick a library retailer and its latest file loads by itself.
+  // Retailer guidelines are shared by all brands: every chosen library retailer lists its folder, and its latest file loads into its own lane.
   useEffect(() => {
-    setRet(null)
-    void fetchRet()
-  }, [fetchRet])
+    const missing = s.retailerIds.filter((id) => !retRaw[id] && RETAILERS.find((r) => r.id === id)?.library)
+    for (const id of missing) void fetchRet(id)
+  }, [retailerKey, fetchRet]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
-    if (!ret?.files.length || !retailer || s.sources.retailer.trim()) return
-    const latest = ret.files.find((f) => f.name === ret.latest) ?? ret.files[0]
-    const key = `${retailer.id}|${latest.name}`
-    if (autoDone.current === key) return
-    autoDone.current = key
-    void loadOne(latest, 'retailer', `Retailer guidelines (${retailer.name})`).then((r) => setResult((p) => [...p.filter((x) => !x.text.startsWith('Retailer guidelines')), r]))
-  }, [ret, retailer, s.sources.retailer, loadOne])
+    const live = new Set(s.retailerIds)
+    for (const k of Object.keys(autoDone.current)) if (!live.has(k)) delete autoDone.current[k]
+    for (const r of lanes) {
+      const listing = retRaw[r.id]
+      if (!listing?.files.length || laneText(r.id).trim()) continue
+      const latest = listing.files.find((f) => f.name === listing.latest) ?? listing.files[0]
+      // a lane the user loaded or uploaded into by hand is never auto-filled again (clearing it mid-load must not trigger the latest file)
+      if (busy || autoDone.current[r.id] === latest.name || autoDone.current[r.id] === MANUAL) continue
+      autoDone.current[r.id] = latest.name
+      const label = `Retailer guidelines (${r.name})`
+      void loadOne(latest, 'retailer', label, r.id).then((res) => setResult((p) => [...p.filter((x) => !x.text.startsWith(label)), res]))
+    }
+  }, [retRaw, retailerKey, s.sources.retailer, s.lanes, loadOne, busy]) // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setLib(null)
@@ -112,35 +129,40 @@ export function SourceLibrary() {
     if (brand) void fetchBrand(brand)
   }, [brand, fetchBrand])
 
-  /** The four inputs. Product info, claims and brand guidelines come from the brand folder; retailer guidelines always come from the shared Retailers folder (never a brand folder). */
+  /** The inputs. Product info, claims and brand guidelines come from the brand folder; each chosen retailer has its own guidelines card, always from the shared Retailers folder (never a brand folder). */
   const cards: Card[] = ORDER.flatMap((category): Card[] => {
     if (category === 'retailer-guidelines') {
-      if (!retailer) return []
-      if (ret) return [{ ...ret, title: `Retailer guidelines · ${retailer.name}`, dest: `/sot/retailers/${encodeURIComponent(retailer.library!)}/${category}`, folder: `Retailers/${retailer.library}/${category}` }]
-      return [{ category, files: [], latest: null, title: `Retailer guidelines · ${retailer.name}`, folder: `Retailers/${retailer.library ?? '(sample retailer, no folder)'}` }]
+      return lanes.map((r): Card => {
+        const title = `Retailer guidelines · ${r.id === 'baseline' ? 'Generic (all other retailers)' : r.name}`
+        const listing = retRaw[r.id]
+        if (r.library && listing) return { ...listing, key: `${category}:${r.id}`, lane: r.id, title, dest: `/sot/retailers/${encodeURIComponent(r.library)}/${category}`, folder: `Retailers/${r.library}/${category}` }
+        return { category, files: [], latest: null, key: `${category}:${r.id}`, lane: r.id, title, folder: `Retailers/${r.library ?? '(sample retailer, no folder)'}` }
+      })
     }
     const c = lib?.categories.find((x) => x.category === category)
-    if (c) return [{ ...c, dest: `/sot/${encodeURIComponent(brand)}/${category}`, folder: `${brand}/${category}` }]
-    return sessionOnly ? [{ category, files: [], latest: null, folder: category }] : []
+    if (c) return [{ ...c, key: category, dest: `/sot/${encodeURIComponent(brand)}/${category}`, folder: `${brand}/${category}` }]
+    return sessionOnly ? [{ category, files: [], latest: null, key: category, folder: category }] : []
   })
-  const latestOf = (cs: LibCategory[]) => Object.fromEntries(cs.map((c) => [c.category, c.latest ? [c.latest] : []]))
+  const latestOf = (cs: Card[]) => Object.fromEntries(cs.map((c) => [c.key, c.latest ? [c.latest] : []]))
   useEffect(() => {
     const base = latestOf(cards)
-    setPicked(keepPick.current ? { ...base, ...keepPick.current } : base)
+    const keep = keepPick.current
+    setPicked((cur) => (keep ? { ...base, ...cur, ...keep } : { ...base, ...Object.fromEntries(Object.entries(cur).filter(([k]) => !(k in base) || cards.find((c) => c.key === k)?.files.some((f) => cur[k].includes(f.name)))) }))
     keepPick.current = null
-  }, [lib, ret]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [lib, retRaw, retailerKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = async () => {
     setBusy(true)
     const out: Status[] = []
     for (const c of cards) {
-      const names = picked[c.category] ?? []
+      const names = (picked[c.key] ?? []).filter((n) => c.files.some((x) => x.name === n))
       if (!names.length) continue
       const { field, label } = FIELD[c.category]
-      d({ type: 'clearSource', key: field })
-      for (const n of names) out.push(await loadOne(c.files.find((x) => x.name === n)!, field, c.title ?? label))
+      if (c.lane) autoDone.current[c.lane] = MANUAL
+      d({ type: 'clearSource', key: field, lane: c.lane })
+      for (const n of names) out.push(await loadOne(c.files.find((x) => x.name === n)!, field, c.title ?? label, c.lane))
     }
-    d({ type: 'log', actor: 'Orchestration', step: '00', text: `Sources of truth pulled from the library (${brand || 'retailer only'}${ret ? `, ${retailer!.name} guidelines` : ''}): ${out.filter((x) => x.ok).length} file(s) loaded, ${out.filter((x) => !x.ok).length} failed` })
+    d({ type: 'log', actor: 'Orchestration', step: '00', text: `Sources of truth pulled from the library (${brand || 'retailer only'}${lanes.length ? `, guidelines for ${lanes.map((r) => r.name).join(', ')}` : ''}): ${out.filter((x) => x.ok).length} file(s) loaded, ${out.filter((x) => !x.ok).length} failed` })
     setResult(out)
     setBusy(false)
   }
@@ -148,6 +170,7 @@ export function SourceLibrary() {
   /** Save uploaded files into the card's folder, then use them as that input's source. */
   const upload = async (c: Card, list: FileList | File[]) => {
     const { field, label } = FIELD[c.category]
+    if (c.lane) autoDone.current[c.lane] = MANUAL
     setBusy(true)
     const out: Status[] = []
     const saved: string[] = []
@@ -173,17 +196,17 @@ export function SourceLibrary() {
       }
       try {
         const r = await importFile(f, field)
-        if (first) d({ type: 'clearSource', key: field })
+        if (first) d({ type: 'clearSource', key: field, lane: c.lane })
         first = false
-        d({ type: 'addFile', key: field, name, format: r.format, text: r.text })
+        d({ type: 'addFile', key: field, name, format: r.format, text: r.text, lane: c.lane })
         out.push({ ok: true, text: `${label}: ${name} (${r.format}) loaded;${note}.` })
       } catch (e) {
         out.push({ ok: false, text: `${label}: ${f.name}: ${e instanceof Error ? e.message : 'could not be read'};${note}.` })
       }
     }
     if (saved.length) {
-      keepPick.current = { [c.category]: saved }
-      if (c.dest?.startsWith('/sot/retailers/')) await fetchRet()
+      keepPick.current = { [c.key]: saved }
+      if (c.lane) await fetchRet(c.lane)
       else await fetchBrand(brand)
     }
     d({ type: 'log', actor: 'People', step: '00', text: `${out.filter((x) => x.ok).length} ${label.toLowerCase()} file(s) uploaded${saved.length ? ` and saved to ${c.folder}` : ''}` })
@@ -191,9 +214,9 @@ export function SourceLibrary() {
     setBusy(false)
   }
 
-  const toggle = (cat: string, name: string, on: boolean) => setPicked({ ...picked, [cat]: on ? [...(picked[cat] ?? []), name] : (picked[cat] ?? []).filter((x) => x !== name) })
-  const total = cards.reduce((n, c) => n + (picked[c.category] ?? []).filter((x) => c.files.some((f) => f.name === x)).length, 0)
-  const provided = (field: SourceKey) => !!s.sources[field].trim() || (field === 'productInfo' && products.length > 0 && products.every((p) => p.facts.trim()))
+  const toggle = (key: string, name: string, on: boolean) => setPicked({ ...picked, [key]: on ? [...(picked[key] ?? []), name] : (picked[key] ?? []).filter((x) => x !== name) })
+  const total = cards.reduce((n, c) => n + (picked[c.key] ?? []).filter((x) => c.files.some((f) => f.name === x)).length, 0)
+  const provided = (c: Card, field: SourceKey) => (c.lane ? !!laneText(c.lane).trim() : !!s.sources[field].trim()) || (field === 'productInfo' && products.length > 0 && products.every((p) => p.facts.trim()))
 
   return (
     <section aria-label="Source of truth library" className="rounded-lg border-2 border-blue-400 bg-blue-50/60 p-2.5 dark:border-blue-700 dark:bg-blue-950/30">
@@ -214,17 +237,19 @@ export function SourceLibrary() {
           <div className="grid gap-2 md:grid-cols-2">
             {cards.map((c) => {
               const { field, label } = FIELD[c.category]
-              const ok = provided(field)
-              const names = s.sourceFiles[field].map((f) => f.name)
-              const lineCount = s.sources[field] ? s.sources[field].split('\n').length : 0
+              const ok = provided(c, field)
+              const names = (c.lane ? laneFiles(c.lane) : s.sourceFiles[field]).map((f) => f.name)
+              const text = c.lane ? laneText(c.lane) : s.sources[field]
+              const lineCount = text ? text.split('\n').length : 0
               return (
-                <div key={c.category} className="rounded border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900">
+                <div key={c.key} className="rounded border border-slate-200 bg-white p-2 dark:border-slate-700 dark:bg-slate-900">
                   <div className="mb-1 flex flex-wrap items-center gap-1.5">
                     <span className="mr-auto text-xs font-semibold">{c.title ?? label}</span>
+                    {c.lane && names.length > 0 && <span className="max-w-[16rem] truncate rounded bg-emerald-100 px-1.5 text-[10px] font-semibold text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200" title={names.join(', ')}>Using {names.join(', ')}</span>}
                     <span className={`text-[11px] font-medium ${ok ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>{ok ? '✓ provided' : '✕ missing'}</span>
-                    <button className={outlineBtn + ' !px-2 !py-0.5 !text-[11px]'} disabled={busy} onClick={() => fileInputs.current[c.category]?.click()}>Upload files</button>
+                    <button className={outlineBtn + ' !px-2 !py-0.5 !text-[11px]'} disabled={busy} onClick={() => fileInputs.current[c.key]?.click()}>Upload files</button>
                     <input
-                      ref={(el) => { fileInputs.current[c.category] = el }}
+                      ref={(el) => { fileInputs.current[c.key] = el }}
                       type="file"
                       multiple
                       accept={ACCEPT}
@@ -244,7 +269,7 @@ export function SourceLibrary() {
                       {c.files.map((f) => (
                         <li key={f.name}>
                           <label className="flex cursor-pointer items-start gap-1.5 text-[11px]">
-                            <input type="checkbox" className="mt-0.5" aria-label={f.name} checked={(picked[c.category] ?? []).includes(f.name)} onChange={(e) => toggle(c.category, f.name, e.target.checked)} />
+                            <input type="checkbox" className="mt-0.5" aria-label={f.name} checked={(picked[c.key] ?? []).includes(f.name)} onChange={(e) => toggle(c.key, f.name, e.target.checked)} />
                             <span className="min-w-0">
                               <span className="break-words">{f.name}</span>{' '}
                               {f.name === c.latest && <span className="rounded bg-emerald-100 px-1 text-[10px] font-semibold text-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">Latest</span>}
@@ -258,7 +283,7 @@ export function SourceLibrary() {
                   {lineCount > 0 && (
                     <details className="mt-1 text-[11px]">
                       <summary className="cursor-pointer text-slate-600 dark:text-slate-300">In use: {names.length ? names.join(', ') : 'text added without a file'} ({lineCount} lines)</summary>
-                      <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-1.5 font-mono text-[10px] dark:bg-slate-950">{s.sources[field].slice(0, 4000)}{s.sources[field].length > 4000 ? '\n…' : ''}</pre>
+                      <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-1.5 font-mono text-[10px] dark:bg-slate-950">{text.slice(0, 4000)}{text.length > 4000 ? '\n…' : ''}</pre>
                     </details>
                   )}
                 </div>
@@ -270,7 +295,7 @@ export function SourceLibrary() {
               {busy ? 'Reading files…' : `Load ${total} selected file${total === 1 ? '' : 's'}`}
             </button>
             <button className={outlineBtn} disabled={busy} onClick={() => setPicked(latestOf(cards))}>Reset to latest</button>
-            <button className={outlineBtn} disabled={busy} onClick={() => { autoDone.current = ''; if (brand) void fetchBrand(brand); void fetchRet() }}>Rescan folders</button>
+            <button className={outlineBtn} disabled={busy} onClick={() => { autoDone.current = {}; if (brand) void fetchBrand(brand); void fetchRet() }}>Rescan folders</button>
             <span className="text-[11px] text-slate-500">Loading replaces that input's text.</span>
           </div>
         </div>

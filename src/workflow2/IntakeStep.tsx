@@ -35,6 +35,44 @@ function BrandPicker() {
   )
 }
 
+/** Retailers for this request: one lane (own guidelines, content, checks, approval, file) per ticked retailer. */
+function RetailerPicker() {
+  const { s, d, products } = useW2()
+  const lib = RETAILERS.filter((r) => r.library)
+  const samples = RETAILERS.filter((r) => !r.library)
+  const hasContent = (id: string) => {
+    const items = id === s.retailerId ? s.items : (s.lanes[id]?.items ?? {})
+    return Object.values(items).some((i) => i.content)
+  }
+  const toggle = (id: string, on: boolean) => {
+    if (on) return d({ type: 'setRetailers', ids: [...s.retailerIds, id] })
+    if (s.retailerIds.length <= 1) return
+    const name = RETAILERS.find((r) => r.id === id)?.name
+    if (hasContent(id) && !window.confirm(`${name} already has content, checks or approvals in this request. Removing it discards that retailer's version. Continue?`)) return
+    d({ type: 'setRetailers', ids: s.retailerIds.filter((x) => x !== id) })
+  }
+  const box = (r: (typeof RETAILERS)[number]) => (
+    <label key={r.id} className={`flex cursor-pointer items-center gap-1.5 rounded border px-2 py-1 text-sm ${s.retailerIds.includes(r.id) ? 'border-blue-500 bg-blue-50 dark:bg-blue-950' : 'border-slate-300 dark:border-slate-600'}`}>
+      <input type="checkbox" checked={s.retailerIds.includes(r.id)} onChange={(e) => toggle(r.id, e.target.checked)} aria-label={r.name} />
+      {r.id === 'baseline' ? 'Generic (all other retailers)' : r.name}
+    </label>
+  )
+  return (
+    <fieldset className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" aria-label="Retailers for this request">
+      <legend className="px-1 text-sm font-semibold">Retailers for this request</legend>
+      <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
+        Pick every retailer that needs its own version. GTINs, product info, claims and brand guidelines are shared; each retailer gets its own guidelines, content, checks, approval and file{products.length ? ` (${products.length} GTIN${products.length === 1 ? '' : 's'} × ${Math.max(1, s.retailerIds.length)} retailer${s.retailerIds.length > 1 ? 's' : ''})` : ''}. Generic is the version for all other retailers.
+      </p>
+      <div className="flex flex-wrap gap-2">{lib.map(box)}</div>
+      <details className="mt-2 text-xs" open={samples.some((r) => s.retailerIds.includes(r.id))}>
+        <summary className="cursor-pointer font-medium">Sample retailers (placeholder guidelines)</summary>
+        <div className="mt-1 flex flex-wrap gap-2">{samples.map(box)}</div>
+      </details>
+      {s.retailerIds.length === 0 && <p className="mt-1 text-xs text-rose-700 dark:text-rose-400">Choose at least one retailer.</p>}
+    </fieldset>
+  )
+}
+
 function ProductsSection() {
   const { s, d, products } = useW2()
   const file = useRef<HTMLInputElement>(null)
@@ -231,9 +269,8 @@ function ProductsSection() {
 }
 
 export function IntakeStep() {
-  const { s, d, sharedParsed: parsed, products } = useW2()
+  const { s, d, sharedParsed: parsed, products, multi, lanesView } = useW2()
   const missing = missingSources(s)
-  const selectedRetailer = RETAILERS.find((r) => r.id === s.retailerId)
   const liveMissing = s.intakeMissing !== null && s.intakeMissing.length > 0 ? missing : []
   const reworked = products.filter((p) => s.items[p.gtin]?.rejection && !s.items[p.gtin]?.sent && !s.items[p.gtin]?.locked)
 
@@ -256,19 +293,7 @@ export function IntakeStep() {
       )}
 
       <BrandPicker />
-      <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
-        <label htmlFor="retailer-select" className="text-sm font-semibold">Retailer</label>
-        <select id="retailer-select" value={s.retailerId ?? ''} onChange={(e) => e.target.value && d({ type: 'retailer', id: e.target.value })} className="min-w-64 rounded border border-slate-300 bg-white px-2 py-1 text-sm dark:border-slate-600 dark:bg-slate-950">
-          <option value="">Choose a retailer…</option>
-          <optgroup label="Guidelines from the library">
-            {RETAILERS.filter((r) => r.library).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </optgroup>
-          <optgroup label="Sample retailers (placeholder guidelines)">
-            {RETAILERS.filter((r) => !r.library).map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
-          </optgroup>
-        </select>
-        {selectedRetailer && (selectedRetailer.library ? <MockTag kind="works">Guidelines from library</MockTag> : <MockTag kind="placeholder" />)}
-      </div>
+      <RetailerPicker />
       <ProductsSection />
 
       <fieldset className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
@@ -305,6 +330,7 @@ export function IntakeStep() {
         <SourceLibrary />
         <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
           Read so far: {parsed.facts.length} shared product facts · {parsed.claims.filter((c) => c.approved).length} approved / {parsed.claims.filter((c) => !c.approved).length} unapproved claims (group-wide) · {parsed.guidelines.length} brand lines · title limit {parsed.rules.limits.title.max}, bullet limit {parsed.rules.limits.bullet1.max}, {parsed.rules.avoidTerms.length} retailer avoid-terms.
+          {multi && <span className="block">Per retailer: {lanesView.map((lv) => { const r = Object.values(lv.parsedBy)[0]?.rules; return `${lv.id === 'baseline' ? 'Generic' : lv.name}: title ≤ ${r?.limits.title.max ?? '–'}, ${r?.avoidTerms.length ?? 0} avoid-terms${lv.retailerText.trim() ? '' : ' (guidelines missing)'}` }).join(' · ')}</span>}
         </p>
       </div>
       <div className="rounded-lg border border-slate-300 bg-slate-50 p-3 dark:border-slate-700 dark:bg-slate-900">

@@ -15,7 +15,7 @@ const Box = ({ title, tag, children }: { title: string; tag: 'mocked' | 'illustr
 )
 
 export function GenerateStep() {
-  const { s, d, parsed, generate, generating, products, activeGtin, item, itemOf, statusOf } = useW2()
+  const { s, d, parsed, generate, generating, products, activeGtin, item, itemOf, statusOf, multi, lanesView, generateAllLanes } = useW2()
   const retailer = RETAILERS.find((r) => r.id === s.retailerId)
   const ex = EXISTING_CATALOGUE.find((p) => p.gtin === activeGtin)
   const group = products.length > 1
@@ -23,6 +23,11 @@ export function GenerateStep() {
   const anyContent = products.some((p) => itemOf(p.gtin).content)
   return (
     <StepFrame id="03" refs={['R23']}>
+      {multi && (
+        <div role="status" className="rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:border-blue-800 dark:bg-blue-950">
+          Writing for <b>{retailer?.id === 'baseline' ? 'Generic (all other retailers)' : retailer?.name}</b>: its own guidelines set the limits, avoid-terms and mandatory rules. The other {lanesView.length - 1} lane(s) keep their own content. Use "Generate all retailers" to write every lane at once.
+        </div>
+      )}
       <p className="text-sm text-slate-600 dark:text-slate-300">
         <b>{retailer?.agent}</b> writes <b>{s.workType ? WORK_LABELS[s.workType].toLowerCase() : ''}</b>
         {s.workType === 'partial' && <> for: {s.partialKeys.map((k) => ELEMENT_LABELS[k]).join(', ')}</>}, using the generation inputs below{group ? ', once per GTIN with that GTIN\'s own facts, Function, Variant and Size' : ''}. The map notes the prototype starts from the Copilot agent; here it is a template. <MockTag kind="mocked" />
@@ -36,6 +41,25 @@ export function GenerateStep() {
         <Box title="Approved copy" tag="mocked">{ex ? `Last submitted ${ex.lastSubmitted} (existing content)` : 'None yet (new product)'}</Box>
       </div>
       <NotImplemented title="GCOS · images by TAB asset ID (R23)">Image production is outside this prototype.</NotImplemented>
+
+      {multi && (
+        <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+          <table aria-label="Generation status per retailer" className="w-full text-left text-xs">
+            <thead className="bg-slate-100 dark:bg-slate-800">
+              <tr><th className="px-2 py-1.5">Retailer</th>{products.map((p) => <th key={p.gtin} className="px-2 py-1.5 font-mono font-normal">{p.gtin}</th>)}<th className="px-2 py-1.5">Title limit</th></tr>
+            </thead>
+            <tbody>
+              {lanesView.map((lv) => (
+                <tr key={lv.id} className={`border-t border-slate-200 dark:border-slate-700 ${lv.active ? 'bg-blue-50 dark:bg-blue-950/40' : ''}`}>
+                  <td className="px-2 py-1"><button className="underline" onClick={() => d({ type: 'switchLane', id: lv.id })}>{lv.id === 'baseline' ? 'Generic' : lv.name}</button></td>
+                  {products.map((p) => <td key={p.gtin} className="px-2 py-1"><StatusDot status={lv.statusOf(p.gtin)} /> {lv.items[p.gtin]?.content ? 'written' : '–'}</td>)}
+                  <td className="px-2 py-1">{Object.values(lv.parsedBy)[0]?.rules.limits.title.max ?? '–'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {group && (
         <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
@@ -56,12 +80,17 @@ export function GenerateStep() {
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        {group && (
-          <button className={primaryBtn} disabled={generating || open.length === 0} onClick={() => void generate('all')}>
-            {generating ? 'Generating…' : `${anyContent ? 'Regenerate' : 'Generate'} all (${open.length} GTIN${open.length === 1 ? '' : 's'})`}
+        {multi && (
+          <button className={primaryBtn} disabled={generating} onClick={() => void generateAllLanes()}>
+            {generating ? 'Generating…' : `Generate all retailers (${lanesView.length} lanes)`}
           </button>
         )}
-        <button className={group ? outlineBtn : primaryBtn} disabled={generating || item.locked} title={item.locked ? 'Version is locked; open a new version in step 06' : undefined} onClick={() => void generate('active')}>
+        {group && (
+          <button className={multi ? outlineBtn : primaryBtn} disabled={generating || open.length === 0} onClick={() => void generate('all')}>
+            {generating ? 'Generating…' : `${anyContent ? 'Regenerate' : 'Generate'} all (${open.length} GTIN${open.length === 1 ? '' : 's'}${multi ? ', this retailer' : ''})`}
+          </button>
+        )}
+        <button className={group || multi ? outlineBtn : primaryBtn} disabled={generating || item.locked} title={item.locked ? 'Version is locked; open a new version in step 06' : undefined} onClick={() => void generate('active')}>
           {generating ? 'Generating…' : group ? `${item.content ? 'Regenerate' : 'Generate'} this GTIN only` : item.content ? 'Regenerate content package' : 'Generate content package'}
         </button>
         {generating && <span role="status" className="h-1.5 w-40 animate-pulse rounded bg-blue-500" />}

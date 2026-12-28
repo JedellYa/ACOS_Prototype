@@ -37,6 +37,8 @@ export interface Log {
   step: string
   text: string
   gtin?: string
+  /** retailer lane the entry belongs to (only set when the request has 2+ retailers) */
+  retailer?: string
 }
 
 /** Everything that belongs to one GTIN: its own content, checks, version, approval and send status. */
@@ -80,11 +82,28 @@ export const newItem = (): ItemState => ({
 })
 const EMPTY_ITEM = newItem()
 
+/** One retailer's own work: guidelines, content per GTIN, and where it is in the process. The active lane lives in the top-level fields; the others are parked in `lanes`. */
+export interface Lane {
+  items: Record<string, ItemState>
+  retailerText: string
+  retailerFiles: SourceFile[]
+  step: StepId
+  reached: StepId[]
+  loops: number
+  activeGtin: string
+}
+
 export interface W2State {
+  /** the active lane's step / progress / items / guidelines (see `lanes` for the parked ones) */
   step: StepId
   reached: StepId[]
   requestId: string
+  /** the active lane's retailer */
   retailerId: string | null
+  /** every retailer chosen for this request, in order (one lane each) */
+  retailerIds: string[]
+  /** parked lanes, keyed by retailer id (never holds the active one) */
+  lanes: Record<string, Lane>
   /** one brand per request: every GTIN, claim and guideline belongs to it ('' = not chosen yet) */
   brand: string
   products: ProductRow[]
@@ -110,6 +129,8 @@ const initial = (): W2State => ({
   reached: ['00'],
   requestId: newRequestId(),
   retailerId: null,
+  retailerIds: [],
+  lanes: {},
   brand: '',
   products: [],
   items: {},
@@ -131,12 +152,18 @@ export type W2Action =
   | { type: 'patchItem'; gtin?: string; patch: Partial<ItemState> }
   | { type: 'setActive'; gtin: string }
   | { type: 'source'; key: SourceKey; text: string }
-  | { type: 'addFile'; key: SourceKey; name: string; format: string; text: string }
+  | { type: 'addFile'; key: SourceKey; name: string; format: string; text: string; lane?: string }
   | { type: 'removeFile'; key: SourceKey; id: string }
-  | { type: 'clearSource'; key: SourceKey }
+  | { type: 'clearSource'; key: SourceKey; lane?: string }
   | { type: 'go'; step: StepId }
   | { type: 'log'; actor: Actor; step: string; text: string; gtin?: string }
   | { type: 'retailer'; id: string }
+  | { type: 'setRetailers'; ids: string[] }
+  | { type: 'addRetailer'; id: string }
+  /** make a parked lane the active one; optionally open a GTIN / step in it */
+  | { type: 'switchLane'; id: string; gtin?: string; step?: StepId }
+  /** run another action against a lane that may be parked (it is swapped in, the action applied, and swapped back) */
+  | { type: 'inLane'; lane: string; action: W2Action }
   | { type: 'setBrand'; brand: string }
   | { type: 'addProducts'; rows: ProductRow[]; origin: string }
   | { type: 'toggleCatalogue'; gtin: string }
@@ -145,7 +172,8 @@ export type W2Action =
   | { type: 'removeProduct'; index: number }
   | { type: 'clearProducts' }
   | { type: 'submitIntake' }
-  | { type: 'generated'; results: { gtin: string; content: ContentW2; baseline: Partial<Record<ElementKey, string>>; summary: string }[] }
+  | { type: 'generated'; results: GenResult[] }
+  | { type: 'generatedLanes'; lanes: { retailer: string; results: GenResult[] }[] }
   | { type: 'uploadProvider' }
   | { type: 'exception'; gtin?: string; key: ElementKey; on: boolean }
   | { type: 'edit'; key: ElementKey; text: string; gtins: string[]; mark: boolean }
@@ -161,8 +189,77 @@ export type W2Action =
   | { type: 'reset' }
 
 let seq = 0
-const entry = (actor: Actor, step: string, text: string, gtin?: string): Log => ({ id: `l${Date.now().toString(36)}${seq++}`, ts: Date.now(), actor, step, text, gtin })
-const withLog = (s: W2State, actor: Actor, step: string, text: string, gtin?: string): Log[] => [entry(actor, step, text, gtin), ...s.log]
+const entry = (actor: Actor, step: string, text: string, gtin?: string, retailer?: string): Log => ({ id: `l${Date.now().toString(36)}${seq++}`, ts: Date.now(), actor, step, text, gtin, ...(retailer ? { retailer } : {}) })
+const retailerName = (id: string | null) => RETAILERS.find((r) => r.id === id)?.name ?? ''
+/** Retailer label for log entries: only when the request has more than one lane. */
+const laneLabel = (s: W2State) => (s.retailerIds.length > 1 ? retailerName(s.retailerId) : undefined)
+const withLog = (s: W2State, actor: Actor, step: string, text: string, gtin?: string): Log[] => [entry(actor, step, text, gtin, laneLabel(s)), ...s.log]
+
+/** The active lane's own fields, as a parkable Lane. */
+const sliceOf = (s: W2State): Lane => ({ items: s.items, retailerText: s.sources.retailer, retailerFiles: s.sourceFiles.retailer, step: s.step, reached: s.reached, loops: s.loops, activeGtin: s.activeGtin })
+/** A fresh lane for a retailer: its own guidelines (sample text for non-library retailers), and an empty item per GTIN once the request is submitted. */
+function newLane(s: W2State, id: string): Lane {
+  const r = RETAILERS.find((x) => x.id === id)
+  const submitted = s.reached.includes('01') || Object.keys(s.items).length > 0
+  const step: StepId = !submitted ? '00' : s.route === 'B' ? 'B1' : '03'
+  const items: Record<string, ItemState> = {}
+  if (submitted) for (const p of s.products) items[p.gtin.trim()] = newItem()
+  return { items, retailerText: r?.guidelines ?? '', retailerFiles: [], step, reached: submitted ? ['00', '01', '02', step] : ['00'], loops: 0, activeGtin: s.activeGtin }
+}
+/** Make `id` the active lane: its slice moves to the top-level fields. `all` holds every lane (including the one being left, already parked). */
+function applyLane(s: W2State, all: Record<string, Lane>, ids: string[], id: string | null): W2State {
+  if (!id) return { ...s, retailerIds: [], retailerId: null, lanes: {}, items: {}, sources: { ...s.sources, retailer: '' }, sourceFiles: { ...s.sourceFiles, retailer: [] }, step: '00', reached: ['00'], loops: 0 }
+  const lane = all[id] ?? newLane(s, id)
+  const parked = { ...all }
+  delete parked[id]
+  for (const k of Object.keys(parked)) if (!ids.includes(k)) delete parked[k]
+  return {
+    ...s,
+    retailerIds: ids,
+    retailerId: id,
+    lanes: parked,
+    items: lane.items,
+    sources: { ...s.sources, retailer: lane.retailerText },
+    sourceFiles: { ...s.sourceFiles, retailer: lane.retailerFiles },
+    step: lane.step,
+    reached: lane.reached,
+    loops: lane.loops,
+    activeGtin: lane.activeGtin,
+  }
+}
+/** The lane at `id` as it is right now, whether active or parked. */
+const laneOf = (s: W2State, id: string): Lane => (id === s.retailerId ? sliceOf(s) : (s.lanes[id] ?? newLane(s, id)))
+function setLane(s: W2State, id: string, patch: Partial<Lane>): W2State {
+  if (id === s.retailerId) {
+    const l = { ...sliceOf(s), ...patch }
+    return { ...s, items: l.items, sources: { ...s.sources, retailer: l.retailerText }, sourceFiles: { ...s.sourceFiles, retailer: l.retailerFiles }, step: l.step, reached: l.reached, loops: l.loops, activeGtin: l.activeGtin }
+  }
+  return { ...s, lanes: { ...s.lanes, [id]: { ...laneOf(s, id), ...patch } } }
+}
+function switchTo(s: W2State, id: string): W2State {
+  if (id === s.retailerId || !s.retailerIds.includes(id)) return s
+  const all = { ...s.lanes }
+  if (s.retailerId) all[s.retailerId] = sliceOf(s)
+  return applyLane(s, all, s.retailerIds, id)
+}
+
+export interface GenResult {
+  gtin: string
+  content: ContentW2
+  baseline: Partial<Record<ElementKey, string>>
+  summary: string
+}
+/** Write generated packages into a lane's items; one log line per GTIN. */
+function writeGenerated(items: Record<string, ItemState>, results: GenResult[], retailer?: string): { items: Record<string, ItemState>; log: Log[] } {
+  const out = { ...items }
+  const log: Log[] = []
+  for (const r of results) {
+    const cur = out[r.gtin] ?? EMPTY_ITEM
+    out[r.gtin] = { ...cur, content: r.content, baseline: r.baseline, exceptions: [], overrides: [], rejection: null }
+    log.unshift(entry('Orchestration', '03', `${r.summary} → Content package, version ${cur.version}`, r.gtin, retailer))
+  }
+  return { items: out, log }
+}
 const reach = (s: W2State, step: StepId): StepId[] => (s.reached.includes(step) ? s.reached : [...s.reached, step])
 const itemOf = (s: W2State, g: string): ItemState => s.items[g] ?? EMPTY_ITEM
 const nameOf = (s: W2State, g: string) => s.products.find((p) => p.gtin === g)?.name || g
@@ -193,7 +290,10 @@ export function missingSources(s: W2State): string[] {
   if (noFacts.length) m.push(s.products.length === 1 ? 'Product information (source of truth)' : `Product information (source of truth) for: ${noFacts.map((p) => p.gtin || 'blank row').join(', ')}`)
   if (!s.sources.claims.trim()) m.push('Approved claims (source of truth)')
   if (!s.sources.brand.trim()) m.push('Brand guidelines (source of truth)')
-  if (!s.sources.retailer.trim()) m.push('Latest retailer guidelines')
+  for (const id of s.retailerIds.length ? s.retailerIds : s.retailerId ? [s.retailerId] : []) {
+    const text = id === s.retailerId ? s.sources.retailer : (s.lanes[id]?.retailerText ?? '')
+    if (!text.trim()) m.push(s.retailerIds.length > 1 ? `Latest retailer guidelines · ${retailerName(id)}` : 'Latest retailer guidelines')
+  }
   if (s.workType === 'enhance') {
     const none = s.products.filter((p) => !EXISTING_CATALOGUE.some((c) => c.gtin === p.gtin.trim()))
     if (none.length) m.push(`Enhancement needs existing products with content; not in the data warehouse: ${none.map((p) => p.gtin || 'blank row').join(', ')}`)
@@ -232,13 +332,14 @@ function reducer(s: W2State, a: W2Action): W2State {
     case 'source':
       return { ...s, sources: { ...s.sources, [a.key]: a.text } }
     case 'addFile': {
+      if (a.key === 'retailer' && a.lane && a.lane !== s.retailerId && s.retailerIds.includes(a.lane)) return reducer(s, { type: 'inLane', lane: a.lane, action: { ...a, lane: undefined } })
       const f: SourceFile = { id: `f${Date.now().toString(36)}${seq++}`, name: a.name, format: a.format, text: a.text }
       const cur = s.sources[a.key].trim()
       return {
         ...s,
         sources: { ...s.sources, [a.key]: cur ? `${cur}\n${a.text}` : a.text },
         sourceFiles: { ...s.sourceFiles, [a.key]: [...s.sourceFiles[a.key], f] },
-        log: withLog(s, 'Unilever', '00', `Source file received (${a.format}): ${a.name} → ${a.key}`),
+        log: withLog(s, 'Unilever', '00', `Source file received (${a.format}): ${a.name} → ${a.key === 'retailer' ? `retailer guidelines${laneLabel(s) ? ` (${laneLabel(s)})` : ''}` : a.key}`),
       }
     }
     case 'removeFile': {
@@ -251,14 +352,44 @@ function reducer(s: W2State, a: W2Action): W2State {
       }
     }
     case 'clearSource':
+      if (a.key === 'retailer' && a.lane && a.lane !== s.retailerId && s.retailerIds.includes(a.lane)) return reducer(s, { type: 'inLane', lane: a.lane, action: { ...a, lane: undefined } })
       return { ...s, sources: { ...s.sources, [a.key]: '' }, sourceFiles: { ...s.sourceFiles, [a.key]: [] } }
     case 'go':
       return { ...s, step: a.step, reached: reach(s, a.step) }
     case 'log':
       return { ...s, log: withLog(s, a.actor, a.step, a.text, a.gtin) }
     case 'retailer': {
+      // back-compat: make this the request's only retailer (replaces the guidelines in the lane)
       const r = RETAILERS.find((x) => x.id === a.id)!
-      return { ...s, retailerId: a.id, sources: { ...s.sources, retailer: r.guidelines }, sourceFiles: { ...s.sourceFiles, retailer: [] }, log: withLog(s, 'Unilever', '00', `Retailer selected: ${r.name}; ${r.library ? 'its latest guidelines are pulled from the Retailers library' : 'its sample guidelines were loaded (replace with the latest version)'}`) }
+      const base = { ...s, retailerId: a.id, retailerIds: [a.id], lanes: {}, sources: { ...s.sources, retailer: r.guidelines }, sourceFiles: { ...s.sourceFiles, retailer: [] } }
+      return { ...base, log: withLog(base, 'Unilever', '00', `Retailer selected: ${r.name}; ${r.library ? 'its latest guidelines are pulled from the Retailers library' : 'its sample guidelines were loaded (replace with the latest version)'}`) }
+    }
+    case 'setRetailers': {
+      const ids = [...new Set(a.ids)].filter((id) => RETAILERS.some((r) => r.id === id))
+      const all = { ...s.lanes }
+      if (s.retailerId) all[s.retailerId] = sliceOf(s)
+      const added = ids.filter((id) => !all[id])
+      const removed = Object.keys(all).filter((id) => !ids.includes(id))
+      for (const id of added) all[id] = newLane(s, id)
+      const active = ids.includes(s.retailerId ?? '') ? s.retailerId : (ids[0] ?? null)
+      const next = applyLane(s, all, ids, active)
+      if (!added.length && !removed.length && ids.join() === s.retailerIds.join()) return s
+      const note = [added.length ? `added ${added.map(retailerName).join(', ')}` : '', removed.length ? `removed ${removed.map(retailerName).join(', ')}` : ''].filter(Boolean).join('; ')
+      return { ...next, log: withLog(next, 'Unilever', '00', `Retailers for this request: ${ids.map(retailerName).join(', ') || 'none'}${note ? ` (${note})` : ''}; one lane each, guidelines per retailer`) }
+    }
+    case 'addRetailer':
+      return s.retailerIds.includes(a.id) ? s : reducer(s, { type: 'setRetailers', ids: [...s.retailerIds, a.id] })
+    case 'switchLane': {
+      let n = switchTo(s, a.id)
+      if (a.gtin && n.products.some((p) => p.gtin === a.gtin)) n = { ...n, activeGtin: a.gtin }
+      if (a.step) n = { ...n, step: a.step, reached: reach(n, a.step) }
+      return n
+    }
+    case 'inLane': {
+      if (a.lane === s.retailerId || !s.retailerIds.includes(a.lane)) return reducer(s, a.action)
+      const home = s.retailerId
+      const inner = reducer(switchTo(s, a.lane), a.action)
+      return home ? switchTo(inner, home) : inner
     }
     case 'setBrand': {
       if (a.brand === s.brand) return s
@@ -320,23 +451,35 @@ function reducer(s: W2State, a: W2Action): W2State {
       const products = s.products.map((p) => ({ ...p, gtin: p.gtin.trim() }))
       const items: W2State['items'] = {}
       for (const g of gtins) items[g] = s.items[g] ?? newItem()
-      const retailer = RETAILERS.find((r) => r.id === s.retailerId)?.name
+      const ids = s.retailerIds.length ? s.retailerIds : [s.retailerId!]
       const logs = [
-        entry('Unilever', '00', `Request ${s.requestId} for ${s.brand}: ${gtins.length} GTIN(s) logged in ACOS (R07)`),
-        ...gtins.map((g) => entry('Orchestration', '00', `Resolved GTIN ${g} × retailer ${retailer} (R05)`, g)),
-        entry('Orchestration', '00', 'Sources of truth present: product info, brand guidelines, claims, retailer guidelines (R38)'),
+        entry('Unilever', '00', `Request ${s.requestId} for ${s.brand}: ${gtins.length} GTIN(s) × ${ids.length} retailer(s) logged in ACOS (R07)`),
+        ...ids.flatMap((id) => gtins.map((g) => entry('Orchestration', '00', `Resolved GTIN ${g} × retailer ${retailerName(id)} (R05)`, g, ids.length > 1 ? retailerName(id) : undefined))),
+        entry('Orchestration', '00', 'Sources of truth present: product info, brand guidelines, claims, retailer guidelines per retailer (R38)'),
       ]
-      return { ...s, products, items, activeGtin: gtins.includes(s.activeGtin) ? s.activeGtin : gtins[0], intakeMissing: [], step: '01', reached: reach(s, '01'), log: [...logs.reverse(), ...s.log] }
+      // parked lanes get an item per GTIN too; a lane already past step 00 keeps its place
+      const lanes: Record<string, Lane> = {}
+      for (const [id, l] of Object.entries(s.lanes)) {
+        const li: W2State['items'] = {}
+        for (const g of gtins) li[g] = l.items[g] ?? newItem()
+        lanes[id] = { ...l, items: li, step: l.step === '00' ? '01' : l.step, reached: l.reached.includes('01') ? l.reached : [...l.reached, '01' as StepId], activeGtin: gtins.includes(l.activeGtin) ? l.activeGtin : gtins[0] }
+      }
+      return { ...s, products, items, lanes, activeGtin: gtins.includes(s.activeGtin) ? s.activeGtin : gtins[0], intakeMissing: [], step: '01', reached: reach(s, '01'), log: [...logs.reverse(), ...s.log] }
     }
     case 'generated': {
-      const items = { ...s.items }
-      let log = s.log
-      for (const r of a.results) {
-        const cur = itemOf(s, r.gtin)
-        items[r.gtin] = { ...cur, content: r.content, baseline: r.baseline, exceptions: [], overrides: [], rejection: null }
-        log = [entry('Orchestration', '03', `${r.summary} → Content package, version ${cur.version}`, r.gtin), ...log]
+      const w = writeGenerated(s.items, a.results, laneLabel(s))
+      return { ...s, items: w.items, step: '04', reached: reach({ ...s, reached: reach(s, '03') }, '04'), log: [...w.log, ...s.log] }
+    }
+    case 'generatedLanes': {
+      let n = s
+      for (const l of a.lanes) {
+        if (!n.retailerIds.includes(l.retailer)) continue
+        const cur = laneOf(n, l.retailer)
+        const w = writeGenerated(cur.items, l.results, n.retailerIds.length > 1 ? retailerName(l.retailer) : undefined)
+        const r3 = cur.reached.includes('03') ? cur.reached : [...cur.reached, '03' as StepId]
+        n = { ...setLane(n, l.retailer, { items: w.items, step: '04', reached: r3.includes('04') ? r3 : [...r3, '04' as StepId] }), log: [...w.log, ...n.log] }
       }
-      return { ...s, items, step: '04', reached: reach({ ...s, reached: reach(s, '03') }, '04'), log }
+      return n
     }
     case 'uploadProvider': {
       const items = { ...s.items }
@@ -351,7 +494,7 @@ function reducer(s: W2State, a: W2Action): W2State {
           c[k] = { text: t, sourceRefs: [], action: t ? 'provider' : 'empty' }
         }
         items[p.gtin] = { ...cur, content: c, overrides: [] }
-        log = [entry('People', 'B2', 'Analyst uploaded provider copy into ACOS (R18). No content generated; copy goes straight to pre-flight at 04', p.gtin), ...log]
+        log = [entry('People', 'B2', 'Analyst uploaded provider copy into ACOS (R18). No content generated; copy goes straight to pre-flight at 04', p.gtin, laneLabel(s)), ...log]
         n++
       }
       if (!n) return s
@@ -370,7 +513,7 @@ function reducer(s: W2State, a: W2Action): W2State {
         const old = cur.content[a.key]
         const overrides = a.mark ? [...new Set([...cur.overrides, a.key])] : cur.overrides.filter((k) => k !== a.key)
         if (old.text === a.text && overrides.length === cur.overrides.length) return null
-        log = [entry('People', '06', `Copywriter edited ${a.key}${a.gtins.length > 1 ? ` (applied to ${a.gtins.length} GTINs)` : ''}; validation re-run`, g), ...log]
+        log = [entry('People', '06', `Copywriter edited ${a.key}${a.gtins.length > 1 ? ` (applied to ${a.gtins.length} GTINs)` : ''}; validation re-run`, g, laneLabel(s)), ...log]
         return {
           ...cur,
           content: { ...cur.content, [a.key]: { ...old, text: a.text, action: old.action === 'empty' ? ('generated' as const) : old.action } },
@@ -416,8 +559,8 @@ function reducer(s: W2State, a: W2Action): W2State {
       let warehouse = s.warehouse
       const { items, changed } = mapItems(s, a.gtins, (cur, g) => {
         if (cur.locked || !cur.content) return null
-        warehouse = [{ id: `w${seq++}`, label: `${nameOf(s, g)} · version ${cur.version}`, ts: Date.now(), gtin: g }, ...warehouse]
-        log = [entry('People', '06', `Version ${cur.version} approved and locked; approved copy kept for reuse`, g), ...log]
+        warehouse = [{ id: `w${seq++}`, label: `${nameOf(s, g)}${laneLabel(s) ? ` · ${laneLabel(s)}` : ''} · version ${cur.version}`, ts: Date.now(), gtin: g }, ...warehouse]
+        log = [entry('People', '06', `Version ${cur.version} approved and locked; approved copy kept for reuse`, g, laneLabel(s)), ...log]
         return { ...cur, locked: true }
       })
       return changed.length ? { ...s, items, warehouse, log } : s
@@ -437,7 +580,7 @@ function reducer(s: W2State, a: W2Action): W2State {
       let log = s.log
       const { items, changed } = mapItems(s, a.gtins, (cur, g) => {
         if (!cur.locked || cur.fileReady) return null
-        log = [entry('Orchestration', '07', `Retailer file built for version ${cur.version}; origin flag and approval flag set (simulated)`, g), ...log]
+        log = [entry('Orchestration', '07', `Retailer file built for version ${cur.version}; origin flag and approval flag set (simulated)`, g, laneLabel(s)), ...log]
         return { ...cur, fileReady: true }
       })
       return changed.length ? { ...s, items, log } : s
@@ -447,10 +590,10 @@ function reducer(s: W2State, a: W2Action): W2State {
       const { items } = mapItems(s, a.gtins, (cur, g) => {
         if (!cur.locked || !cur.fileReady) return null
         if (cur.sent) {
-          log = [entry('Orchestration', '08', 'Duplicate check: this version was already sent – send blocked', g), ...log]
+          log = [entry('Orchestration', '08', 'Duplicate check: this version was already sent – send blocked', g, laneLabel(s)), ...log]
           return null
         }
-        log = [entry('Orchestration', '08', `File dropped in Azure Blob (simulated), attempt ${cur.attempts + 1}; duplicate check passed`, g), ...log]
+        log = [entry('Orchestration', '08', `File dropped in Azure Blob (simulated), attempt ${cur.attempts + 1}; duplicate check passed`, g, laneLabel(s)), ...log]
         return { ...cur, sent: true, attempts: cur.attempts + 1, rejection: null }
       })
       return { ...s, items, log }
@@ -471,7 +614,7 @@ function reducer(s: W2State, a: W2Action): W2State {
       let log = s.log
       const { items, changed } = mapItems(s, a.gtins, (cur, g) => {
         if (!cur.sent || cur.liveDate) return null
-        log = [entry('People', '09', `Weekly report uploaded (R27): listing live ${a.date}`, g), ...log]
+        log = [entry('People', '09', `Weekly report uploaded (R27): listing live ${a.date}`, g, laneLabel(s)), ...log]
         return { ...cur, liveDate: a.date }
       })
       return changed.length ? { ...s, items, log } : s
@@ -485,7 +628,12 @@ const KEY = 'acos-proto-w2-v2'
 function load(): W2State {
   try {
     const raw = localStorage.getItem(KEY)
-    if (raw) return { ...initial(), ...JSON.parse(raw) }
+    if (raw) {
+      const saved = JSON.parse(raw) as Partial<W2State>
+      // saves from before multi-retailer requests have one retailer and no parked lanes
+      const retailerIds = saved.retailerIds ?? (saved.retailerId ? [saved.retailerId] : [])
+      return { ...initial(), ...saved, retailerIds, lanes: saved.lanes ?? {} }
+    }
   } catch {
     /* ignore */
   }
@@ -493,6 +641,33 @@ function load(): W2State {
 }
 
 export type GtinStatus = 'none' | 'generated' | 'failing' | 'approved' | 'sent' | 'rejected' | 'live'
+
+function statusFrom(it: ItemState | undefined, v: Validation | null | undefined): GtinStatus {
+  if (!it?.content) return it?.rejection ? 'rejected' : 'none'
+  if (it.liveDate) return 'live'
+  if (it.sent) return 'sent'
+  if (it.rejection && !it.locked) return 'rejected'
+  if (it.locked) return 'approved'
+  if (v?.failing) return 'failing'
+  return 'generated'
+}
+
+/** One retailer lane as the screens see it, whether it is the active one or parked. */
+export interface LaneView {
+  id: string
+  name: string
+  agent: string
+  active: boolean
+  step: StepId
+  reached: StepId[]
+  retailerText: string
+  items: Record<string, ItemState>
+  parsedBy: Record<string, ParsedSources>
+  validations: Record<string, Validation | null>
+  statusOf: (gtin: string) => GtinStatus
+  /** total failing checks over the lane's GTINs that have content */
+  failCount: number
+}
 
 interface Ctx {
   s: W2State
@@ -522,6 +697,14 @@ interface Ctx {
   regenerateField: (key: ElementKey) => Promise<RegenResult>
   approveAllPassing: () => void
   reset: () => void
+  /** every chosen retailer (one lane each); the active one first-class, the rest read from parked state */
+  lanesView: LaneView[]
+  multi: boolean
+  /** writes every unlocked GTIN in every lane with that lane's own guidelines */
+  generateAllLanes: () => Promise<void>
+  approveAllLanes: () => void
+  buildAllLanes: () => void
+  sendAllLanes: () => void
 }
 export interface RegenResult {
   changed: boolean
@@ -594,19 +777,29 @@ export function W2Provider({ children }: { children: ReactNode }) {
     [s.items, validations],
   )
 
-  const statusOf = useCallback(
-    (g: string): GtinStatus => {
-      const it = s.items[g]
-      if (!it?.content) return it?.rejection ? 'rejected' : 'none'
-      if (it.liveDate) return 'live'
-      if (it.sent) return 'sent'
-      if (it.rejection && !it.locked) return 'rejected'
-      if (it.locked) return 'approved'
-      if (validations[g]?.failing) return 'failing'
-      return 'generated'
-    },
-    [s.items, validations],
-  )
+  const statusOf = useCallback((g: string): GtinStatus => statusFrom(s.items[g], validations[g]), [s.items, validations])
+
+  // every retailer lane; parked lanes are parsed and validated here with their own guidelines
+  const lanesView = useMemo<LaneView[]>(() => {
+    return s.retailerIds.map((id) => {
+      const r = RETAILERS.find((x) => x.id === id)
+      if (id === s.retailerId) {
+        const failCount = Object.values(validations).reduce((n, v) => n + (v?.failCount ?? 0), 0)
+        return { id, name: r?.name ?? id, agent: r?.agent ?? 'Retailer agent', active: true, step: s.step, reached: s.reached, retailerText: s.sources.retailer, items: s.items, parsedBy, validations, statusOf, failCount }
+      }
+      const l = s.lanes[id] ?? { items: {}, retailerText: r?.guidelines ?? '', retailerFiles: [], step: '00' as StepId, reached: ['00' as StepId], loops: 0, activeGtin: '' }
+      const by: Record<string, ParsedSources> = {}
+      const vs: Record<string, Validation | null> = {}
+      for (const p of products) {
+        by[p.gtin] = parseSources({ productInfo: resolveFacts(s.sources.productInfo, p), claims: scopeClaims(s.sources.claims, p), fallbackName: p.name, brand: s.sources.brand, retailerText: l.retailerText, retailerId: id, retailerName: r?.name ?? id })
+        const it = l.items[p.gtin]
+        vs[p.gtin] = it?.content ? validate(it.content, by[p.gtin], requiredKeys, it.exceptions, { gtin: p.gtin, version: it.version, retailer: r?.name ?? null }) : null
+      }
+      const failCount = Object.values(vs).reduce((n, v) => n + (v?.failCount ?? 0), 0)
+      return { id, name: r?.name ?? id, agent: r?.agent ?? 'Retailer agent', active: false, step: l.step, reached: l.reached, retailerText: l.retailerText, items: l.items, parsedBy: by, validations: vs, statusOf: (g: string) => statusFrom(l.items[g], vs[g]), failCount }
+    })
+  }, [s.retailerIds, s.retailerId, s.lanes, s.step, s.reached, s.sources, s.items, products, parsedBy, validations, statusOf, requiredKeys])
+  const multi = s.retailerIds.length > 1
 
   const generate = useCallback(
     async (mode: 'active' | 'all' = 'active') => {
@@ -638,6 +831,56 @@ export function W2Provider({ children }: { children: ReactNode }) {
     },
     [products, activeGtin, s.items, s.workType, s.partialKeys, parsedBy, sharedParsed, retailer?.agent],
   )
+
+  const generateAllLanes = useCallback(async () => {
+    setGenerating(true)
+    try {
+      const lanes = await Promise.all(
+        lanesView.map(async (lv) => {
+          const targets = products.filter((p) => !lv.items[p.gtin]?.locked)
+          const results = await Promise.all(
+            targets.map(async (p) => {
+              const it = lv.items[p.gtin] ?? EMPTY_ITEM
+              const src = lv.parsedBy[p.gtin] ?? sharedParsed
+              const warehouse = EXISTING_CATALOGUE.find((c) => c.gtin === p.gtin)?.existing ?? {}
+              const prior: Partial<Record<ElementKey, string>> = it.content ? Object.fromEntries(ELEMENT_KEYS.map((k) => [k, it.content![k].text])) : warehouse
+              const content = await templateAdapter.generate({ sources: src, workType: s.workType ?? 'new', partialKeys: s.partialKeys, existing: prior })
+              const counts = { generated: 0, enhanced: 0, kept: 0, empty: 0, provider: 0 }
+              for (const k of ELEMENT_KEYS) counts[content[k].action]++
+              return { gtin: p.gtin, content, baseline: prior, summary: `${lv.agent} wrote ${counts.generated} new, ${counts.enhanced} enhanced; ${counts.kept} kept; ${counts.empty} left empty (mock, template-based)` }
+            }),
+          )
+          return { retailer: lv.id, results }
+        }),
+      )
+      d({ type: 'generatedLanes', lanes: lanes.filter((l) => l.results.length) })
+    } finally {
+      setGenerating(false)
+    }
+  }, [lanesView, products, s.workType, s.partialKeys, sharedParsed])
+
+  const approveAllLanes = useCallback(() => {
+    for (const lv of lanesView) {
+      const gtins = products.filter((p) => {
+        const it = lv.items[p.gtin]
+        const v = lv.validations[p.gtin]
+        return !!it?.content && !!v && !it.locked && !v.failing && !(it.clientRequired && !it.clientConfirmed)
+      }).map((p) => p.gtin)
+      if (gtins.length) d({ type: 'inLane', lane: lv.id, action: { type: 'approve', gtins } })
+    }
+  }, [lanesView, products])
+  const buildAllLanes = useCallback(() => {
+    for (const lv of lanesView) {
+      const gtins = products.filter((p) => lv.items[p.gtin]?.locked && !lv.items[p.gtin]?.fileReady).map((p) => p.gtin)
+      if (gtins.length) d({ type: 'inLane', lane: lv.id, action: { type: 'buildFile', gtins } })
+    }
+  }, [lanesView, products])
+  const sendAllLanes = useCallback(() => {
+    for (const lv of lanesView) {
+      const gtins = products.filter((p) => lv.items[p.gtin]?.fileReady && !lv.items[p.gtin]?.sent).map((p) => p.gtin)
+      if (gtins.length) d({ type: 'inLane', lane: lv.id, action: { type: 'send', gtins } })
+    }
+  }, [lanesView, products])
 
   const attempts = useRef<Record<string, number>>({})
   const regenerateField = useCallback(
@@ -695,8 +938,14 @@ export function W2Provider({ children }: { children: ReactNode }) {
       regenerateField,
       approveAllPassing,
       reset,
+      lanesView,
+      multi,
+      generateAllLanes,
+      approveAllLanes,
+      buildAllLanes,
+      sendAllLanes,
     }),
-    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, regenerateField, approveAllPassing, reset],
+    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, regenerateField, approveAllPassing, reset, lanesView, multi, generateAllLanes, approveAllLanes, buildAllLanes, sendAllLanes],
   )
   return <C.Provider value={value}>{children}</C.Provider>
 }

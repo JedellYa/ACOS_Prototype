@@ -29,23 +29,24 @@ export function RouteStep() {
           <span className="block text-sm text-slate-600 dark:text-slate-300">E.g. Azoma (pilot) or another provider. No content is generated; the copy joins at 04.</span>
         </button>
       </div>
-      <NotImplemented title="General content: Global API → Syndigo">General (non-retailer-specific) content bypasses ACOS. Not part of this prototype.</NotImplemented>
+      <NotImplemented title="General content: Global API → Syndigo">The Global API → Syndigo bypass is not part of this prototype. Copy that is not retailer-specific is written in the <b>Generic (all other retailers)</b> lane: tick it under "Retailers for this request" at intake.</NotImplemented>
     </StepFrame>
   )
 }
 
 export function PriorityStep() {
-  const { s, d, products, activeGtin, parsedFor, parsed } = useW2()
+  const { s, d, products, activeGtin, parsedFor, parsed, multi, lanesView } = useW2()
   const catalogueOf = (g: string) => EXISTING_CATALOGUE.find((p) => p.gtin === g)
-  const rank = (g: string) => {
+  const rank = (g: string, lane?: string) => {
     const ex = catalogueOf(g)
     const hasEx = !!ex && Object.values(ex.existing).some((t) => t?.trim())
-    const gaps = existingGaps(ex?.existing, parsedFor(g)).filter((r) => r.state !== 'ok')
+    const src = (lane && lanesView.find((l) => l.id === lane)?.parsedBy[g]) || parsedFor(g)
+    const gaps = existingGaps(ex?.existing, src).filter((r) => r.state !== 'ok')
     const wanted = s.workType === 'partial' ? s.partialKeys.length : s.workType === 'enhance' ? gaps.length : ELEMENT_KEYS.length
-    return { g, hasEx, gaps: gaps.length, wanted, rank: priorityRank(hasEx, gaps.length) }
+    return { g, lane: lane ?? s.retailerId ?? '', hasEx, gaps: gaps.length, wanted, rank: priorityRank(hasEx, gaps.length) }
   }
   const order = { High: 0, Medium: 1, Low: 2 } as const
-  const ranked = products.map((p) => rank(p.gtin)).sort((x, y) => order[x.rank] - order[y.rank] || y.gaps - x.gaps)
+  const ranked = (multi ? lanesView.flatMap((lv) => products.map((p) => rank(p.gtin, lv.id))) : products.map((p) => rank(p.gtin))).sort((x, y) => order[x.rank] - order[y.rank] || y.gaps - x.gaps)
   const ex = catalogueOf(activeGtin)
   const rows = existingGaps(ex?.existing, parsed)
   const cur = rank(activeGtin)
@@ -56,21 +57,22 @@ export function PriorityStep() {
       <section className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900">
         <h3 className="mb-1 text-sm font-semibold">Ranked work list: SKU × retailer × fix (R06) <MockTag kind="simulated" /></h3>
         <p className="mb-2 text-xs text-slate-500 dark:text-slate-400">
-          One row per GTIN for {retailerName}, work type {s.workType ? WORK_LABELS[s.workType] : '-'}. Illustrative rule: nothing exists or 5+ gaps = High, 2–4 = Medium, otherwise Low. The real ranking logic is still to be defined. Click a row to see its detail below.
+          {multi ? `One row per GTIN × retailer (${lanesView.map((l) => l.name).join(', ')})` : `One row per GTIN for ${retailerName}`}, work type {s.workType ? WORK_LABELS[s.workType] : '-'}. Illustrative rule: nothing exists or 5+ gaps = High, 2–4 = Medium, otherwise Low. The real ranking logic is still to be defined. Click a row to see its detail below.
         </p>
         <div className="overflow-x-auto">
           <table aria-label="Ranked work list" className="w-full text-left text-xs">
             <thead className="bg-slate-100 dark:bg-slate-800">
-              <tr><th className="px-2 py-1.5">#</th><th className="px-2 py-1.5">GTIN</th><th className="px-2 py-1.5">Function · Variant · Size</th><th className="px-2 py-1.5">Gaps</th><th className="px-2 py-1.5">In scope</th><th className="px-2 py-1.5">Priority</th></tr>
+              <tr><th className="px-2 py-1.5">#</th>{multi && <th className="px-2 py-1.5">Retailer</th>}<th className="px-2 py-1.5">GTIN</th><th className="px-2 py-1.5">Function · Variant · Size</th><th className="px-2 py-1.5">Gaps</th><th className="px-2 py-1.5">In scope</th><th className="px-2 py-1.5">Priority</th></tr>
             </thead>
             <tbody>
               {ranked.map((r, i) => {
                 const p = products.find((x) => x.gtin === r.g)!
                 return (
-                  <tr key={r.g} className={`cursor-pointer border-t border-slate-200 dark:border-slate-700 ${r.g === activeGtin ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`} onClick={() => d({ type: 'setActive', gtin: r.g })}>
+                  <tr key={`${r.lane}:${r.g}`} className={`cursor-pointer border-t border-slate-200 dark:border-slate-700 ${r.g === activeGtin && r.lane === s.retailerId ? 'bg-blue-50 dark:bg-blue-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`} onClick={() => d({ type: 'switchLane', id: r.lane, gtin: r.g })}>
                     <td className="px-2 py-1">{i + 1}</td>
+                    {multi && <td className="px-2 py-1">{r.lane === 'baseline' ? 'Generic' : (lanesView.find((l) => l.id === r.lane)?.name ?? r.lane)}</td>}
                     <td className="px-2 py-1 font-mono">
-                      <button className="underline" onClick={() => d({ type: 'setActive', gtin: r.g })}>{r.g}</button>
+                      <button className="underline" onClick={() => d({ type: 'switchLane', id: r.lane, gtin: r.g })}>{r.g}</button>
                     </td>
                     <td className="px-2 py-1">{[p.function, p.variant, p.size].filter(Boolean).join(' · ') || p.name}</td>
                     <td className="px-2 py-1">{r.hasEx ? `${r.gaps} gap(s)` : 'new: all gaps'}</td>
