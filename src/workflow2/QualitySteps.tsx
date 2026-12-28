@@ -7,7 +7,7 @@ import { ELEMENT_KEYS, ELEMENT_LABELS, type ElementKey } from '../domain/types'
 import { checksFor, SCOPE_LABELS, scopeTargets, scopeWarnings, type PieceAction, type ScopeId } from '../domain/w2'
 import { StatusDot } from './GroupBar'
 import { GroupMatrix } from './GroupMatrix'
-import { useW2 } from './store'
+import { useW2, type RegenResult } from './store'
 import { Continue, outlineBtn, primaryBtn, StepFrame } from './ui'
 
 const ACTION_LABEL: Record<PieceAction, string> = {
@@ -27,7 +27,7 @@ const SCOPE_ORDER: ScopeId[] = ['this', 'function', 'variant', 'functionVariant'
 
 function Row({ k, mode }: { k: ElementKey; mode: 'preflight' | 'edit' }) {
   const { d, parsed, requiredKeys, item, products, activeGtin, itemOf, regenerateField } = useW2()
-  const [regen, setRegen] = useState<'idle' | 'busy' | 'same' | 'done'>('idle')
+  const [regen, setRegen] = useState<'idle' | 'busy' | RegenResult>('idle')
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [scope, setScope] = useState<ScopeId>('this')
@@ -133,15 +133,19 @@ function Row({ k, mode }: { k: ElementKey; mode: 'preflight' | 'edit' }) {
             title={item.locked ? 'Version is locked' : 'Rewrite only this field; the other fields stay as they are'}
             onClick={async () => {
               setRegen('busy')
-              const r = await regenerateField(k)
-              setRegen(r.changed ? 'done' : 'same')
+              setRegen(await regenerateField(k))
             }}
           >
             {regen === 'busy' ? 'Regenerating…' : `Regenerate ${ELEMENT_LABELS[k].toLowerCase()} only`}
           </button>
         )}
-        {regen === 'same' && <span role="status" className="self-center text-[11px] text-amber-800 dark:text-amber-300">No other wording is possible from the loaded sources. Add source data, or edit the text in step 06.</span>}
-        {regen === 'done' && <span role="status" className="self-center text-[11px] text-slate-500">Rewritten; checks re-run. Other fields untouched.</span>}
+        {typeof regen === 'object' && (
+          <span role="status" className={`self-center text-[11px] ${regen.remaining.length ? 'text-amber-800 dark:text-amber-300' : 'text-emerald-700 dark:text-emerald-400'}`}>
+            {regen.remaining.length
+              ? `${regen.changed ? 'Rewritten' : 'No other wording possible'}, but still failing: ${regen.remaining.join(' | ')}. The loaded sources cannot fix this; add source data or edit in step 06.`
+              : `${regen.fixed.length ? `Fixed: ${regen.fixed.join(', ')}. ` : ''}${regen.changed ? 'Rewritten' : 'Unchanged'}; all checks pass. Other fields untouched.`}
+          </span>
+        )}
         {mode === 'edit' &&
           (editing ? (
             <>

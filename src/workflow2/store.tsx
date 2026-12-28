@@ -5,6 +5,7 @@ import type { ElementKey } from '../domain/types'
 import { ELEMENT_KEYS } from '../domain/types'
 import {
   type PieceW2,
+  checksFor,
   emptyContent,
   parseSources,
   productIssues,
@@ -518,11 +519,18 @@ interface Ctx {
   /** 'active': the open GTIN; 'all': every GTIN whose version is not locked */
   generate: (mode?: 'active' | 'all') => Promise<void>
   /** Rewrites one element of the open GTIN, leaving the rest of the package alone. Resolves to whether the wording changed. */
-  regenerateField: (key: ElementKey) => Promise<{ changed: boolean }>
+  regenerateField: (key: ElementKey) => Promise<RegenResult>
   approveAllPassing: () => void
   reset: () => void
 }
-const C =createContext<Ctx | null>(null)
+export interface RegenResult {
+  changed: boolean
+  /** labels of the checks that failed before and pass now */
+  fixed: string[]
+  /** checks still failing after the rewrite ("Label: detail") */
+  remaining: string[]
+}
+const C = createContext<Ctx | null>(null)
 
 export function W2Provider({ children }: { children: ReactNode }) {
   const [s, d] = useReducer(reducer, undefined, load)
@@ -635,13 +643,22 @@ export function W2Provider({ children }: { children: ReactNode }) {
   const regenerateField = useCallback(
     async (key: ElementKey) => {
       const it = s.items[activeGtin]
-      if (!it?.content || it.locked) return { changed: false }
+      if (!it?.content || it.locked) return { changed: false, fixed: [], remaining: [] }
       const id = `${activeGtin}:${key}`
       attempts.current[id] = (attempts.current[id] ?? 0) + 1
       const current = Object.fromEntries(ELEMENT_KEYS.map((k) => [k, it.content![k].text])) as Record<ElementKey, string>
-      const piece = await templateAdapter.regenerateElement({ sources: parsedBy[activeGtin] ?? sharedParsed, key, current, attempt: attempts.current[id] })
+      const src = parsedBy[activeGtin] ?? sharedParsed
+      const piece = await templateAdapter.regenerateElement({ sources: src, key, current, attempt: attempts.current[id], currentRefs: it.content[key].sourceRefs })
       d({ type: 'regenerated', gtin: activeGtin, key, piece })
-      return { changed: piece.text !== current[key] }
+      // what was failing before, and what still fails now (the reviewer exception is cleared by a rewrite, so none is applied after)
+      const fails = (text: string, ex: ElementKey[]) => checksFor(key, text, src, ex).filter((c) => c.status === 'fail')
+      const before = fails(current[key], it.exceptions)
+      const after = fails(piece.text, [])
+      return {
+        changed: piece.text !== current[key],
+        fixed: before.filter((b) => !after.some((a) => a.id === b.id)).map((b) => b.label),
+        remaining: after.map((a) => `${a.label}: ${a.detail}`),
+      }
     },
     [s.items, activeGtin, parsedBy, sharedParsed],
   )

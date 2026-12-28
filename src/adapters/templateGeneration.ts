@@ -15,7 +15,7 @@ export interface W2GenerationInput {
 export interface W2GenerationAdapter {
   generate(input: W2GenerationInput): Promise<ContentW2>
   /** Rewrites one element only. `current` is the whole package (other elements are read, never changed); `attempt` 1, 2, … asks for another wording. */
-  regenerateElement(input: { sources: ParsedSources; key: ElementKey; current: Record<ElementKey, string>; attempt: number }): Promise<PieceW2>
+  regenerateElement(input: { sources: ParsedSources; key: ElementKey; current: Record<ElementKey, string>; attempt: number; currentRefs?: string[] }): Promise<PieceW2>
 }
 
 const cap = (s: string) => (s && !(s.length > 1 && s[1] === s[1].toUpperCase() && s[1] !== s[1].toLowerCase()) ? s.charAt(0).toUpperCase() + s.slice(1) : s)
@@ -45,7 +45,7 @@ interface Cand {
  * and cross-element rule wins. When none passes, the closest one is kept so the failing check tells the reviewer why.
  * Source facts and claims that would break a content rule for this element are never used.
  */
-function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>, attempt = 0): PieceW2 {
+function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>, attempt = 0, currentRefs: string[] = []): PieceW2 {
   const max = s.rules.limits[key].max
   const tr = s.rules.compiled?.textRules ?? []
   const cross = (s.rules.compiled?.crossRules ?? []).filter((r) => r.severity === 'fail')
@@ -161,6 +161,22 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     const dup = (key === 'title' || key === 'highlight') && repeatsPhrase(text) ? 0.5 : 0
     return checks.filter((c) => c.status === 'fail').length + x + dup + (cut ? 0.2 : 0) + checks.filter((c) => c.status === 'warn').length * 0.01
   }
+  // "Regenerate this field" on text that fails a check: also offer the current wording with the offending parts removed
+  // (clauses/sentences are dropped one at a time, whichever removal cuts the failures most), so the new text resolves the failure
+  const failsOf = (text: string) => Math.floor(score(text, false))
+  const current = attempt > 0 ? (built[key] ?? '').trim() : ''
+  if (current && failsOf(current) > 0) {
+    let t = current
+    for (let guard = 0; guard < 12 && failsOf(t) > 0; guard++) {
+      const parts = t.split(key === 'title' || key === 'highlight' || key === 'keywords' ? /(?<=,|;)\s*/ : /(?<=[.!?])\s+/).filter((p) => p.trim())
+      if (parts.length < 2) break
+      const options = parts.map((_, i) => parts.filter((__, j) => j !== i).join(' ').replace(/[\s,;]+$/, ''))
+      const bestOpt = options.map((o) => ({ o, f: failsOf(conform(tr, key, o)) })).sort((a, b) => a.f - b.f)[0]
+      if (bestOpt.f >= failsOf(t)) break
+      t = bestOpt.o
+    }
+    cands.push({ text: t, refs: currentRefs })
+  }
   let best: { text: string; refs: (string | undefined)[]; sc: number } | null = null
   const all: { text: string; refs: (string | undefined)[]; sc: number }[] = []
   for (const c of cands) {
@@ -172,11 +188,13 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     if (!best || sc < best.sc) best = { text, refs: c.refs, sc }
     if (attempt === 0 && sc < 0.1) break // fails nothing and nothing was cut: only warnings at most
   }
-  // "Regenerate this field": step through the other wordings that fail no more checks than the best one
+  // "Regenerate this field": the wordings that fail fewest checks, never the text already shown; each further click moves on to the next one
   if (attempt > 0 && best) {
     const floor = Math.floor(best.sc)
+    const shown = (built[key] ?? '').trim()
     const pool = all.filter((c, i) => Math.floor(c.sc) === floor && all.findIndex((x) => x.text === c.text) === i).sort((a, b) => a.sc - b.sc)
-    best = pool[attempt % pool.length]
+    const fresh = pool.filter((c) => c.text !== shown)
+    best = fresh.length ? fresh[(attempt - 1) % fresh.length] : pool[0]
   }
   if (!best) return { text: '', sourceRefs: [], action: 'empty' }
   const noteRe = key === 'title' ? /title/i : key === 'highlight' ? /highlight/i : key.startsWith('bullet') ? /bullet|feature/i : key === 'description' ? /description/i : /keyword/i
@@ -202,8 +220,8 @@ export const templateAdapter: W2GenerationAdapter = {
     }
     return out
   },
-  async regenerateElement({ sources, key, current, attempt }) {
+  async regenerateElement({ sources, key, current, attempt, currentRefs }) {
     await delay(600)
-    return build(key, sources, current, attempt)
+    return build(key, sources, current, attempt, currentRefs)
   },
 }
