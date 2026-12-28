@@ -56,7 +56,7 @@ export function RetailerCompare({ step }: { step: '04' | '06' }) {
           </tbody>
         </table>
       </div>
-      {withContent.length < lanesView.length && <p className="px-3 pb-2 text-[11px] text-amber-800 dark:text-amber-300">{lanesView.length - withContent.length} lane(s) have no content for this GTIN yet: use "Generate all retailers" in step 03.</p>}
+      {withContent.length < lanesView.length && <p className="px-3 pb-2 text-[11px] text-amber-800 dark:text-amber-300">{lanesView.length - withContent.length} lane(s) have no content for this GTIN yet: use "Generate for {lanesView.length} retailers" in step 03.</p>}
     </details>
   )
 }

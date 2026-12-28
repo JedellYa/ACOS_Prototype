@@ -25,7 +25,7 @@ export function GenerateStep() {
     <StepFrame id="03" refs={['R23']}>
       {multi && (
         <div role="status" className="rounded border border-blue-300 bg-blue-50 p-2 text-sm dark:border-blue-800 dark:bg-blue-950">
-          Writing for <b>{retailer?.id === 'baseline' ? 'Generic (all other retailers)' : retailer?.name}</b>: its own guidelines set the limits, avoid-terms and mandatory rules. The other {lanesView.length - 1} lane(s) keep their own content. Use "Generate all retailers" to write every lane at once.
+          Writing for <b>{retailer?.id === 'baseline' ? 'Generic (all other retailers)' : retailer?.name}</b>: its own guidelines set the limits, avoid-terms and mandatory rules. The other {lanesView.length - 1} lane(s) keep their own content. Use "Generate for {lanesView.length} retailers" to write every lane at once.
         </div>
       )}
       <p className="text-sm text-slate-600 dark:text-slate-300">
@@ -82,7 +82,7 @@ export function GenerateStep() {
       <div className="flex flex-wrap items-center gap-3">
         {multi && (
           <button className={primaryBtn} disabled={generating} onClick={() => void generateAllLanes()}>
-            {generating ? 'Generating…' : `Generate all retailers (${lanesView.length} lanes)`}
+            {generating ? 'Generating…' : `Generate for ${lanesView.length} retailers`}
           </button>
         )}
         {group && (
