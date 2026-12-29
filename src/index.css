@@ -1,0 +1,93 @@
+﻿@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Visual language taken from ACOS_Process_Map_v10.pptx: white ground, black
+ * text, thin grey rules, square corners, no shadows, purple accents, Arial.
+ * Dark mode keeps the accents and inverts the ground so the demo stays usable.
+ */
+:root {
+  --acos-bg: #FFFFFF;
+  --acos-ink: #000000;
+  --acos-muted: #6E6E6E;
+  --acos-line: #BDBDBD;
+  --acos-line-soft: #E4E4E4;
+  --acos-purple: #A100FF;
+  --acos-output: #7500C0;
+  --acos-deep: #460073;
+  --acos-lilac: #E6DCFF;
+  --acos-lilac-light: #EFE7FF;
+  --acos-pink: #FF50A0;
+  --acos-tbd-bg: #F2F2F2;
+  --acos-tbd-line: #9E9E9E;
+  /* Text that sits on a filled purple accent. */
+  --acos-on-purple: #FFFFFF;
+
+  /* Owner markers, straight from the slide's legend. */
+  --actor-orchestration: #460073;
+  --actor-measurement: #0041F0;
+  --actor-gcos: #A100FF;
+  --actor-people: #000000;
+  --actor-syndigo: #FF50A0;
+  --actor-unilever: #7F7F7F;
+}
+/*
+ * Night mode. The slide's neutral greys go near-black on a dark ground and
+ * disappear, so here the whole neutral ramp is tinted with the deep purple
+ * (#460073) instead. Owner markers are lifted to stay legible — People is
+ * black on the slide, which would be invisible here.
+ */
+html.dark {
+  --acos-bg: #130A1C;
+  --acos-ink: #F3EEF8;
+  --acos-muted: #B6A3C9;
+  --acos-line: #553772;
+  --acos-line-soft: #32204A;
+  --acos-purple: #C76BFF;
+  --acos-output: #C89CFF;
+  --acos-deep: #DCC0FF;
+  --acos-lilac: #38215A;
+  --acos-lilac-light: #2B1848;
+  --acos-pink: #FF7DBA;
+  --acos-tbd-bg: #211233;
+  --acos-tbd-line: #6F4C96;
+  /* The accents are light here, so text on them has to be the dark ground. */
+  --acos-on-purple: #130A1C;
+
+  --actor-orchestration: #C08CFF;
+  --actor-measurement: #6E8CFF;
+  --actor-gcos: #D98BFF;
+  --actor-people: #F3EEF8;
+  --actor-syndigo: #FF7DBA;
+  --actor-unilever: #AC9BC4;
+}
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+body {
+  background: var(--acos-bg);
+  color: var(--acos-ink);
+  font-family: Arial, "Helvetica Neue", Helvetica, "Liberation Sans", sans-serif;
+}
+:focus-visible { outline: 2px solid var(--acos-purple); outline-offset: 2px; }
+
+mark.diff-add { @apply bg-[var(--acos-lilac)] text-[var(--acos-deep)] px-0.5; }
+span.diff-del { @apply bg-[#FF50A0] text-white line-through px-0.5; }
+@keyframes pulse-ring { 0%,100% { box-shadow: 0 0 0 0 rgba(161,0,255,.5);} 50% { box-shadow: 0 0 0 4px rgba(161,0,255,.22);} }
+.hl { animation: pulse-ring 1.2s ease-in-out infinite; }
+
+/* --- motion: brief and purposeful, 150–250ms --- */
+.acos-t { transition: background-color 180ms ease, color 180ms ease, border-color 180ms ease, opacity 180ms ease; }
+
+@keyframes acos-flow { from { stroke-dashoffset: 24; } to { stroke-dashoffset: 0; } }
+.acos-flow { animation: acos-flow 400ms linear; }
+
+@keyframes acos-enter { from { background-color: var(--acos-lilac); } to { background-color: transparent; } }
+.acos-enter { animation: acos-enter 1100ms ease-out; }
+
+@keyframes acos-tick { from { opacity: 0; transform: scale(.7); } to { opacity: 1; transform: none; } }
+.acos-tick { animation: acos-tick 200ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .acos-t, .acos-flow, .acos-enter, .acos-tick, .hl { animation: none !important; transition: none !important; }
+}
