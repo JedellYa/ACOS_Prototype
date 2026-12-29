@@ -1,0 +1,12 @@
+﻿@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+html { color-scheme: light; }
+html.dark { color-scheme: dark; }
+body { @apply bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
+.dark :focus-visible { outline-color: #60a5fa; }
+mark.diff-add { @apply bg-emerald-200 text-emerald-950 dark:bg-emerald-900 dark:text-emerald-100 rounded px-0.5; }
+span.diff-del { @apply bg-rose-200 text-rose-950 dark:bg-rose-900 dark:text-rose-100 line-through rounded px-0.5; }
+@keyframes pulse-ring { 0%,100% { box-shadow: 0 0 0 0 rgba(37,99,235,.5);} 50% { box-shadow: 0 0 0 4px rgba(37,99,235,.25);} }
+.hl { animation: pulse-ring 1.2s ease-in-out infinite; }
