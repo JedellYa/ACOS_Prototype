@@ -194,6 +194,8 @@ export type W2Action =
   | { type: 'submitIntake' }
   | { type: 'toggleEnrich'; source: EnrichSource; on: boolean }
   | { type: 'retrieved'; gtin: string; source: EnrichSource; retrieval: Retrieval; recs: Recommendation[] }
+  /** recommendations re-read from an already-stored retrieval (no new search) */
+  | { type: 'reanalysed'; gtin: string; source: EnrichSource; recs: Recommendation[] }
   | { type: 'recStatus'; gtin: string; source: EnrichSource; id: string; status: RecStatus }
   | { type: 'setAllRecs'; gtin: string; source: EnrichSource; status: RecStatus }
   | { type: 'generated'; results: GenResult[] }
@@ -296,6 +298,8 @@ function writeGenerated(items: Record<string, ItemState>, results: GenResult[], 
   }
   return { items: out, log }
 }
+const textOf = (c: ContentW2 | null): Partial<Record<ElementKey, string>> =>
+  c ? Object.fromEntries(ELEMENT_KEYS.map((k) => [k, c[k].text])) : {}
 const reach = (s: W2State, step: StepId): StepId[] => (s.reached.includes(step) ? s.reached : [...s.reached, step])
 const itemOf = (s: W2State, g: string): ItemState => s.items[g] ?? EMPTY_ITEM
 const nameOf = (s: W2State, g: string) => s.products.find((p) => p.gtin === g)?.name || g
@@ -525,6 +529,16 @@ function reducer(s: W2State, a: W2Action): W2State {
             : `${SOURCE_LABELS[a.source]}: no live retrieval – ${a.retrieval.note}`,
           a.gtin,
         ),
+      }
+    }
+    case 'reanalysed': {
+      const cur = itemOf(s, a.gtin)
+      const es = cur.enrichment[a.source]
+      if (!es) return s
+      return {
+        ...s,
+        items: { ...s.items, [a.gtin]: { ...cur, enrichment: { ...cur.enrichment, [a.source]: { ...es, recs: a.recs } } } },
+        log: withLog(s, 'Orchestration', '03', `${SOURCE_LABELS[a.source]}: the retrieved pages were re-checked against the new baseline on this machine (nothing sent); ${a.recs.length} recommendation(s)`, a.gtin),
       }
     }
     case 'recStatus': {
@@ -920,6 +934,21 @@ export function W2Provider({ children }: { children: ReactNode }) {
           }),
         )
         d({ type: 'generated', results })
+        // Pages retrieved before this baseline existed are re-checked against it here, locally:
+        // nothing is searched or sent again. A reviewer's accept/reject survives for a term that
+        // is still recommended; a term the new baseline already says drops out.
+        for (const r of results) {
+          const it = s.items[r.gtin]
+          for (const source of Object.keys(it?.enrichment ?? {}) as EnrichSource[]) {
+            const es = it!.enrichment[source]!
+            const prior = new Map(es.recs.map((x) => [x.id, x.status]))
+            const recs = analyse({ source, retrieval: es.retrieval, src: parsedBy[r.gtin] ?? sharedParsed, baseline: textOf(r.content) }).map((x) => ({
+              ...x,
+              status: x.blocked ? ('pending' as const) : (prior.get(x.id) ?? 'pending'),
+            }))
+            d({ type: 'reanalysed', gtin: r.gtin, source, recs })
+          }
+        }
       } finally {
         setGenerating(false)
       }
@@ -938,9 +967,6 @@ export function W2Provider({ children }: { children: ReactNode }) {
     },
     [s.items, s.enrich],
   )
-
-  const textOf = (c: ContentW2 | null): Partial<Record<ElementKey, string>> =>
-    c ? Object.fromEntries(ELEMENT_KEYS.map((k) => [k, c[k].text])) : {}
 
   /**
    * Retrieve, then analyse. The query is built from public identity only (see publicQuery) and is

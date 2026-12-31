@@ -99,7 +99,7 @@ export function GenerateStep() {
         {s.loops > 0 && <span className="text-xs text-slate-500">Loops back so far: {s.loops}</span>}
       </div>
 
-      {anyContent && <EnrichmentPanel />}
+      <EnrichmentPanel />
       {anyContent && <ComparisonView />}
 
       {anyContent && <Continue to="04" label="Content package ready: pre-flight" />}
