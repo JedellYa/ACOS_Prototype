@@ -63,7 +63,7 @@ export const PRICING = /[$£€]|\b(price[sd]?|pricing|usd|dollars?)\b/i
 export const EMOJI = /\p{Extended_Pictographic}/u
 const RETAILER_NAMES = /\b(?:[Aa]mazon|[Ww]almart|[Cc]ostco|[Kk]roger|Target)\b/
 const AUTHENTIC = /\b(authentic|authenticity|genuine)\b/i
-const STOP = new Set('the and for with from that this your you are was were has have its our all any can will not but into out per one two three more than each own use used'.split(' '))
+export const STOP = new Set('the and for with from that this your you are was were has have its our all any can will not but into out per one two three more than each own use used'.split(' '))
 const SYMBOLS = /[!$?_{}^~*™®<>|\\@#=+•·▪◦►→←↑↓]/g
 
 export const words = (t: string) => t.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []

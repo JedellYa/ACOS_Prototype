@@ -3,19 +3,22 @@ import { ELEMENT_KEYS } from '../domain/types'
 import { checkElement } from '../domain/rules'
 import { conform, contentWords, repeatsPhrase, textViolations } from '../domain/textRules'
 import { emptyContent, needsEnhancement, type ContentW2, type ParsedSources, type PieceW2, type WorkType } from '../domain/w2'
+import type { AcceptedTerm } from '../domain/enrichment'
 
 export interface W2GenerationInput {
   sources: ParsedSources
   workType: WorkType
   partialKeys: ElementKey[]
   existing: Partial<Record<ElementKey, string>>
+  /** accepted external enrichment; empty for the baseline package */
+  accepted?: AcceptedTerm[]
 }
 
 /** Seam for a real retailer agent / Brand Brain. The prototype ships only the template version below. */
 export interface W2GenerationAdapter {
   generate(input: W2GenerationInput): Promise<ContentW2>
   /** Rewrites one element only. `current` is the whole package (other elements are read, never changed); `attempt` 1, 2, … asks for another wording. */
-  regenerateElement(input: { sources: ParsedSources; key: ElementKey; current: Record<ElementKey, string>; attempt: number; currentRefs?: string[] }): Promise<PieceW2>
+  regenerateElement(input: { sources: ParsedSources; key: ElementKey; current: Record<ElementKey, string>; attempt: number; currentRefs?: string[]; accepted?: AcceptedTerm[] }): Promise<PieceW2>
 }
 
 const cap = (s: string) => (s && !(s.length > 1 && s[1] === s[1].toUpperCase() && s[1] !== s[1].toLowerCase()) ? s.charAt(0).toUpperCase() + s.slice(1) : s)
@@ -45,7 +48,7 @@ interface Cand {
  * and cross-element rule wins. When none passes, the closest one is kept so the failing check tells the reviewer why.
  * Source facts and claims that would break a content rule for this element are never used.
  */
-function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>, attempt = 0, currentRefs: string[] = []): PieceW2 {
+function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementKey, string>>, attempt = 0, currentRefs: string[] = [], accepted: AcceptedTerm[] = []): PieceW2 {
   const max = s.rules.limits[key].max
   const tr = s.rules.compiled?.textRules ?? []
   const cross = (s.rules.compiled?.crossRules ?? []).filter((r) => r.severity === 'fail')
@@ -65,6 +68,18 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     if (checkElement(key, text, s.rules, s.claims, s.guidelines).some((c) => c.status === 'fail' && (c.id === 'avoid' || c.id === 'claim'))) return false
     return !textViolations(tr, key, text, 'content').length
   }
+  /**
+   * Accepted enrichment, split by what the brand's own sources back.
+   *
+   * `supported` terms are already evidenced by the product information or an approved claim, so the
+   * market's wording for them may enter customer-facing copy. Everything else stays a discovery
+   * term: it goes in the keywords field and never into the title, bullets or description, where a
+   * reader would take it as a statement about the product. External input never overrides the
+   * sources of truth — it can only re-word what they already support.
+   */
+  const fresh = accepted.filter((a) => usable(a.term) && !(built[key] ?? '').toLowerCase().includes(a.term.toLowerCase()))
+  const enrich = key === 'keywords' ? fresh : fresh.filter((a) => a.supported)
+
   const facts = s.facts.filter((f) => usable(`${f.label}: ${f.value}`) && usable(f.value))
   const rest = facts.filter((f) => !used.has(f.id))
   const claims = s.claims.filter((c) => c.approved && usable(c.text))
@@ -88,6 +103,9 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     const ref = [nameF?.id, variantF?.id, typeF?.id ?? functionF?.id]
     const join = (...p: (string | undefined)[]) => p.filter(Boolean).join(', ')
     cands = [
+      // enriched wordings first: kept only if they still pass every rule and the length limit
+      ...enrich.slice(0, 2).map((a) => ({ text: join(base, a.term, size?.value), refs: [...ref, a.id, size?.id] })),
+      ...enrich.slice(0, 1).map((a) => ({ text: join(base, a.term), refs: [...ref, a.id] })),
       { text: join(base, claims[0]?.text, size?.value), refs: [...ref, size?.id, claims[0]?.id] },
       { text: join(base, size?.value), refs: [...ref, size?.id] },
       { text: join(base, claims[0]?.text), refs: [...ref, claims[0]?.id] },
@@ -104,7 +122,9 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
     const pc = fresh(claims, (c) => c.text)
     const pf = fresh(rest, (f) => f.value)
     const phrases = (n: number, f: number) => [...pc.slice(0, n).map((c) => c.text.toLowerCase()), ...pf.slice(0, f).map((x) => x.value.toLowerCase())].join(', ')
+    const et = enrich.slice(0, 2)
     cands = [
+      ...(et.length ? [{ text: [phrases(2, 1), ...et.map((a) => a.term)].filter(Boolean).join(', '), refs: [...pc.slice(0, 2).map((c) => c.id), pf[0]?.id, ...et.map((a) => a.id)] }] : []),
       { text: `${vname}: ${c2.map((x) => x.text.toLowerCase()).join(', ') || type.toLowerCase()}${extra}.`, refs: [nameF?.id, variantF?.id, ...c2.map((x) => x.id), rest[0]?.id] },
       { text: phrases(3, 2), refs: [...pc.slice(0, 3).map((c) => c.id), ...pf.slice(0, 2).map((x) => x.id)] },
       { text: phrases(2, 1), refs: [...pc.slice(0, 2).map((c) => c.id), pf[0]?.id] },
@@ -122,6 +142,9 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
       if (claimItems[i]) items.push(claimItems[i])
       if (factItems[i]) items.push(factItems[i])
     }
+    // enrichment-led bullets go last, so they fill the slots the sources left empty rather than
+    // displacing a bullet built from the brand's own product information
+    for (const a of enrich) items.push({ ref: a.id, text: `${a.term.toUpperCase()} – ${cap(vname)}.`, plain: cap(a.term) })
     // Items that cannot pass as a bullet are skipped, so the next usable one takes the slot.
     const ok = items.filter((it) => [it.text, it.plain].some((t) => !checkElement(key, conform(tr, key, fit(t, max)), s.rules, s.claims, s.guidelines).some((c) => c.status === 'fail')))
     const it = ok[n]
@@ -135,22 +158,29 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
       const cl = claims.filter((c) => !(skipBulleted && inBullets(c.text)))
       if (cl.length) parts.push(`Key benefits: ${cl.map((c) => c.text.toLowerCase()).join(', ')}.`)
       for (const f of [...rest, ...(size ? [size] : []), ...[variantF, functionF].filter((x): x is NonNullable<typeof x> => !!x && facts.includes(x))]) if (!(skipBulleted && inBullets(f.value))) parts.push(`${f.label}: ${f.value}.`)
+      if (enrich.length) parts.push(`Also known for: ${enrich.map((a) => a.term).join(', ')}.`)
       return parts.join(' ')
     }
-    const refs = [nameF?.id, typeF?.id, ...claims.map((c) => c.id), ...rest.map((f) => f.id), size?.id]
+    const refs = [nameF?.id, typeF?.id, ...claims.map((c) => c.id), ...rest.map((f) => f.id), size?.id, ...enrich.map((a) => a.id)]
     cands = [{ text: build1(false), refs }, { text: build1(true), refs }]
   } else {
     const kw: string[] = []
-    const add = (v?: string) => {
+    const kwRefs: (string | undefined)[] = []
+    const add = (v?: string, ref?: string) => {
       const t = v?.toLowerCase().trim()
-      if (t && !kw.includes(t)) kw.push(t)
+      if (t && !kw.includes(t)) {
+        kw.push(t)
+        kwRefs.push(ref)
+      }
     }
-    add(type)
-    if (variant) add(`${variant} ${functionF?.value ?? type}`)
-    claims.forEach((c) => add(c.text))
-    rest.forEach((f) => add(f.value))
-    add(size?.value)
-    cands = [{ text: kw.join(', '), refs: [typeF?.id, ...claims.map((c) => c.id), ...rest.map((f) => f.id)] }]
+    add(type, typeF?.id)
+    if (variant) add(`${variant} ${functionF?.value ?? type}`, variantF?.id)
+    claims.forEach((c) => add(c.text, c.id))
+    rest.forEach((f) => add(f.value, f.id))
+    add(size?.value, size?.id)
+    // every accepted term is a discovery term, whether or not the sources back it as a product fact
+    for (const a of enrich) add(a.term, a.id)
+    cands = [{ text: kw.join(', '), refs: kwRefs }]
   }
 
   const score = (text: string, cut: boolean) => {
@@ -203,25 +233,25 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
 
 /** MOCKED: template-based text from the parsed sources, after a short fake delay. */
 export const templateAdapter: W2GenerationAdapter = {
-  async generate({ sources, workType, partialKeys, existing }) {
+  async generate({ sources, workType, partialKeys, existing, accepted = [] }) {
     await delay(1400)
     const out = emptyContent()
     const built: Partial<Record<ElementKey, string>> = {}
     for (const k of ELEMENT_KEYS) {
       const old = existing[k]?.trim() ?? ''
       const keepOld: PieceW2 = old ? { text: old, sourceRefs: [], action: 'kept' } : { text: '', sourceRefs: [], action: 'empty' }
-      if (workType === 'new') out[k] = build(k, sources, built)
-      else if (workType === 'partial') out[k] = partialKeys.includes(k) ? build(k, sources, built) : keepOld
+      if (workType === 'new') out[k] = build(k, sources, built, 0, [], accepted)
+      else if (workType === 'partial') out[k] = partialKeys.includes(k) ? build(k, sources, built, 0, [], accepted) : keepOld
       else if (needsEnhancement(k, old, sources)) {
-        const b = build(k, sources, built)
+        const b = build(k, sources, built, 0, [], accepted)
         out[k] = old && b.text ? { ...b, action: 'enhanced' } : b
       } else out[k] = keepOld
       built[k] = out[k].text
     }
     return out
   },
-  async regenerateElement({ sources, key, current, attempt, currentRefs }) {
+  async regenerateElement({ sources, key, current, attempt, currentRefs, accepted = [] }) {
     await delay(600)
-    return build(key, sources, current, attempt, currentRefs)
+    return build(key, sources, current, attempt, currentRefs, accepted)
   },
 }

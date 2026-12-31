@@ -2,7 +2,7 @@
 import type { Check, Claim, ElementKey, Fact, Guideline, Limit, RetailerRules } from './types'
 import { ELEMENT_KEYS } from './types'
 import { checkElement, hasFail } from './rules'
-import { compileTextRules } from './textRules'
+import { compileTextRules, textViolations } from './textRules'
 
 export type Actor = 'Unilever' | 'Orchestration' | 'People' | 'GCOS' | 'Syndigo' | 'Measurement'
 export type WorkType = 'new' | 'enhance' | 'partial'
@@ -125,6 +125,20 @@ export function parseSources(p: { productInfo: string; claims: string; brand: st
     guidelines: parseGuidelines(p.brand),
     rules: parseRetailer(p.retailerText, p.retailerId, p.retailerName),
   }
+}
+
+/**
+ * Why a source fragment may not be used in an element: an avoid-term, an unapproved claim, or a
+ * content rule it breaks on its own. '' when it is usable. This is the single governance gate —
+ * the generator screens its own source facts with it, and external enrichment is screened with it
+ * before a recommendation can ever be accepted.
+ */
+export function unusableReason(key: ElementKey, text: string, s: ParsedSources): string {
+  if (!text.trim()) return 'empty'
+  const bad = checkElement(key, text, s.rules, s.claims, s.guidelines).filter((c) => c.status === 'fail' && (c.id === 'avoid' || c.id === 'claim'))
+  if (bad.length) return bad.map((b) => b.detail).join('; ')
+  const v = textViolations(s.rules.compiled?.textRules ?? [], key, text, 'content')
+  return v.length ? v[0].why : ''
 }
 
 /** Run the element checks; claim failures waived by a reviewer exception count as pass. */

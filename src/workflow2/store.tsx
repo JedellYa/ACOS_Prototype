@@ -3,6 +3,8 @@ import { templateAdapter } from '../adapters/templateGeneration'
 import { catalogueBrand, catalogueRow, EXISTING_CATALOGUE, REJECTION_REASONS, RETAILERS } from '../data/sampleDataW2'
 import type { ElementKey } from '../domain/types'
 import { ELEMENT_KEYS } from '../domain/types'
+import { acceptedTerms, analyse, SOURCE_LABELS, type AcceptedTerm, type EnrichSource, type RecStatus, type Recommendation, type Retrieval } from '../domain/enrichment'
+import { liveRetrieval, publicQuery } from '../adapters/enrichmentRetrieval'
 import {
   type PieceW2,
   checksFor,
@@ -41,9 +43,22 @@ export interface Log {
   retailer?: string
 }
 
+/** What one external source produced for one GTIN: the retrieval, and the recommendations read off it. */
+export interface EnrichState {
+  retrieval: Retrieval
+  recs: Recommendation[]
+}
+
 /** Everything that belongs to one GTIN: its own content, checks, version, approval and send status. */
 export interface ItemState {
   content: ContentW2 | null
+  /**
+   * The package as generated from the approved sources alone, kept so the enriched version can be
+   * compared against it. Distinct from `baseline` below, which is the product's prior/live text.
+   */
+  baselinePackage: ContentW2 | null
+  /** live retrieval and recommendations, per external source; per GTIN and per retailer lane */
+  enrichment: Partial<Record<EnrichSource, EnrichState>>
   baseline: Partial<Record<ElementKey, string>>
   exceptions: ElementKey[]
   comments: { id: string; text: string; ts: number }[]
@@ -64,6 +79,8 @@ export interface ItemState {
 
 export const newItem = (): ItemState => ({
   content: null,
+  baselinePackage: null,
+  enrichment: {},
   baseline: {},
   exceptions: [],
   comments: [],
@@ -115,6 +132,8 @@ export interface W2State {
   sources: Record<SourceKey, string>
   sourceFiles: Record<SourceKey, SourceFile[]>
   intakeMissing: string[] | null
+  /** external enrichment toggles, off by default; independent of each other */
+  enrich: Record<EnrichSource, boolean>
   route: 'A' | 'B' | null
   priorityRoute: 'Syndigo' | 'Export' | 'Manual'
   loops: number
@@ -140,6 +159,7 @@ const initial = (): W2State => ({
   sources: { productInfo: '', claims: '', brand: '', retailer: '' },
   sourceFiles: NO_FILES(),
   intakeMissing: null,
+  enrich: { google: false, competitor: false },
   route: null,
   priorityRoute: 'Syndigo',
   loops: 0,
@@ -172,6 +192,10 @@ export type W2Action =
   | { type: 'removeProduct'; index: number }
   | { type: 'clearProducts' }
   | { type: 'submitIntake' }
+  | { type: 'toggleEnrich'; source: EnrichSource; on: boolean }
+  | { type: 'retrieved'; gtin: string; source: EnrichSource; retrieval: Retrieval; recs: Recommendation[] }
+  | { type: 'recStatus'; gtin: string; source: EnrichSource; id: string; status: RecStatus }
+  | { type: 'setAllRecs'; gtin: string; source: EnrichSource; status: RecStatus }
   | { type: 'generated'; results: GenResult[] }
   | { type: 'generatedLanes'; lanes: { retailer: string; results: GenResult[] }[] }
   | { type: 'uploadProvider' }
@@ -248,6 +272,8 @@ export interface GenResult {
   content: ContentW2
   baseline: Partial<Record<ElementKey, string>>
   summary: string
+  /** true when accepted external enrichment went into this package */
+  enriched?: boolean
 }
 /** Write generated packages into a lane's items; one log line per GTIN. */
 function writeGenerated(items: Record<string, ItemState>, results: GenResult[], retailer?: string): { items: Record<string, ItemState>; log: Log[] } {
@@ -255,7 +281,17 @@ function writeGenerated(items: Record<string, ItemState>, results: GenResult[], 
   const log: Log[] = []
   for (const r of results) {
     const cur = out[r.gtin] ?? EMPTY_ITEM
-    out[r.gtin] = { ...cur, content: r.content, baseline: r.baseline, exceptions: [], overrides: [], rejection: null }
+    out[r.gtin] = {
+      ...cur,
+      content: r.content,
+      // the package written from the approved sources alone is the baseline the enriched one is
+      // compared against; an enriched run never overwrites it
+      baselinePackage: r.enriched ? cur.baselinePackage : r.content,
+      baseline: r.baseline,
+      exceptions: [],
+      overrides: [],
+      rejection: null,
+    }
     log.unshift(entry('Orchestration', '03', `${r.summary} → Content package, version ${cur.version}`, r.gtin, retailer))
   }
   return { items: out, log }
@@ -465,6 +501,57 @@ function reducer(s: W2State, a: W2Action): W2State {
         lanes[id] = { ...l, items: li, step: l.step === '00' ? '01' : l.step, reached: l.reached.includes('01') ? l.reached : [...l.reached, '01' as StepId], activeGtin: gtins.includes(l.activeGtin) ? l.activeGtin : gtins[0] }
       }
       return { ...s, products, items, lanes, activeGtin: gtins.includes(s.activeGtin) ? s.activeGtin : gtins[0], intakeMissing: [], step: '01', reached: reach(s, '01'), log: [...logs.reverse(), ...s.log] }
+    }
+    case 'toggleEnrich': {
+      const enrich = { ...s.enrich, [a.source]: a.on }
+      return {
+        ...s,
+        enrich,
+        log: withLog(s, 'Orchestration', '03', `${SOURCE_LABELS[a.source]} switched ${a.on ? 'on' : 'off'}${a.on ? '; only a public search phrase leaves this machine' : ''}`),
+      }
+    }
+    case 'retrieved': {
+      const cur = itemOf(s, a.gtin)
+      const live = a.retrieval.live
+      return {
+        ...s,
+        items: { ...s.items, [a.gtin]: { ...cur, enrichment: { ...cur.enrichment, [a.source]: { retrieval: a.retrieval, recs: a.recs } } } },
+        log: withLog(
+          s,
+          'Orchestration',
+          '03',
+          live
+            ? `${SOURCE_LABELS[a.source]}: live retrieval sent "${a.retrieval.sent}", ${a.retrieval.pages.length} public page(s) read, ${a.recs.length} recommendation(s) found locally`
+            : `${SOURCE_LABELS[a.source]}: no live retrieval – ${a.retrieval.note}`,
+          a.gtin,
+        ),
+      }
+    }
+    case 'recStatus': {
+      const cur = itemOf(s, a.gtin)
+      const es = cur.enrichment[a.source]
+      if (!es) return s
+      const rec = es.recs.find((r) => r.id === a.id)
+      // a recommendation the governance screen refused can never be accepted
+      if (!rec || (a.status === 'accepted' && rec.blocked)) return s
+      const recs = es.recs.map((r) => (r.id === a.id ? { ...r, status: a.status } : r))
+      return {
+        ...s,
+        items: { ...s.items, [a.gtin]: { ...cur, enrichment: { ...cur.enrichment, [a.source]: { ...es, recs } } } },
+        log: withLog(s, 'People', '03', `${SOURCE_LABELS[a.source]}: "${rec.term}" ${a.status} by reviewer`, a.gtin),
+      }
+    }
+    case 'setAllRecs': {
+      const cur = itemOf(s, a.gtin)
+      const es = cur.enrichment[a.source]
+      if (!es) return s
+      const recs = es.recs.map((r) => (r.blocked && a.status === 'accepted' ? r : { ...r, status: a.status }))
+      const n = recs.filter((r) => r.status === a.status).length
+      return {
+        ...s,
+        items: { ...s.items, [a.gtin]: { ...cur, enrichment: { ...cur.enrichment, [a.source]: { ...es, recs } } } },
+        log: withLog(s, 'People', '03', `${SOURCE_LABELS[a.source]}: ${n} recommendation(s) ${a.status} by reviewer`, a.gtin),
+      }
     }
     case 'generated': {
       const w = writeGenerated(s.items, a.results, laneLabel(s))
@@ -691,8 +778,16 @@ interface Ctx {
   /** why this GTIN cannot be approved yet ('' when it can) */
   blockedWhy: (gtin: string) => string
   generating: boolean
-  /** 'active': the open GTIN; 'all': every GTIN whose version is not locked */
+  /** 'active': the open GTIN; 'all': every GTIN whose version is not locked. Always the baseline: no enrichment. */
   generate: (mode?: 'active' | 'all') => Promise<void>
+  /** which source is being retrieved right now, if any */
+  retrieving: EnrichSource | null
+  /** run a live public search for the open GTIN and read recommendations off it locally */
+  retrieve: (source: EnrichSource) => Promise<void>
+  /** rewrite the open GTIN with the accepted recommendations; the baseline package is kept */
+  regenerateEnriched: () => Promise<void>
+  /** accepted, unblocked terms from every switched-on source for a GTIN */
+  acceptedFor: (gtin: string) => AcceptedTerm[]
   /** Rewrites one element of the open GTIN, leaving the rest of the package alone. Resolves to whether the wording changed. */
   regenerateField: (key: ElementKey) => Promise<RegenResult>
   approveAllPassing: () => void
@@ -832,6 +927,78 @@ export function W2Provider({ children }: { children: ReactNode }) {
     [products, activeGtin, s.items, s.workType, s.partialKeys, parsedBy, sharedParsed, retailer?.agent],
   )
 
+  const [retrieving, setRetrieving] = useState<EnrichSource | null>(null)
+
+  /** Accepted terms from every source whose toggle is on. A source switched off contributes nothing. */
+  const acceptedFor = useCallback(
+    (g: string): AcceptedTerm[] => {
+      const it = s.items[g]
+      if (!it) return []
+      return (Object.keys(SOURCE_LABELS) as EnrichSource[]).filter((src) => s.enrich[src]).flatMap((src) => acceptedTerms(it.enrichment[src]?.recs ?? []))
+    },
+    [s.items, s.enrich],
+  )
+
+  const textOf = (c: ContentW2 | null): Partial<Record<ElementKey, string>> =>
+    c ? Object.fromEntries(ELEMENT_KEYS.map((k) => [k, c[k].text])) : {}
+
+  /**
+   * Retrieve, then analyse. The query is built from public identity only (see publicQuery) and is
+   * all that leaves the machine; the comparison against the uploaded sources runs here, locally.
+   */
+  const retrieve = useCallback(
+    async (source: EnrichSource) => {
+      const g = activeGtin
+      if (!g) return
+      setRetrieving(source)
+      try {
+        const query = publicQuery({ source, brand: s.brand, row: activeRow, src: parsed, retailerId: s.retailerId })
+        const retrieval = await liveRetrieval.retrieve({ source, query })
+        const it = s.items[g]
+        const recs = analyse({ source, retrieval, src: parsed, baseline: textOf(it?.baselinePackage ?? it?.content ?? null) })
+        d({ type: 'retrieved', gtin: g, source, retrieval, recs })
+      } finally {
+        setRetrieving(null)
+      }
+    },
+    [activeGtin, activeRow, parsed, s.brand, s.retailerId, s.items],
+  )
+
+  const regenerateEnriched = useCallback(async () => {
+    const g = activeGtin
+    const it = s.items[g]
+    if (!g || !it || it.locked) return
+    const accepted = acceptedFor(g)
+    if (!accepted.length) return
+    setGenerating(true)
+    try {
+      const src = parsedBy[g] ?? sharedParsed
+      const base = it.baselinePackage ?? it.content
+      const content = await templateAdapter.generate({
+        sources: src,
+        workType: s.workType ?? 'new',
+        partialKeys: s.partialKeys,
+        existing: textOf(base),
+        accepted,
+      })
+      const bySource = (x: EnrichSource) => accepted.filter((a) => a.source === x).length
+      d({
+        type: 'generated',
+        results: [
+          {
+            gtin: g,
+            content,
+            baseline: it.baseline,
+            enriched: true,
+            summary: `${retailer?.agent ?? 'Retailer agent'} rewrote the package with ${accepted.length} accepted recommendation(s) (${bySource('google')} Google, ${bySource('competitor')} competitor); approved sources still govern`,
+          },
+        ],
+      })
+    } finally {
+      setGenerating(false)
+    }
+  }, [activeGtin, s.items, s.workType, s.partialKeys, parsedBy, sharedParsed, acceptedFor, retailer?.agent])
+
   const generateAllLanes = useCallback(async () => {
     setGenerating(true)
     try {
@@ -935,6 +1102,10 @@ export function W2Provider({ children }: { children: ReactNode }) {
       blockedWhy,
       generating,
       generate,
+      retrieving,
+      retrieve,
+      regenerateEnriched,
+      acceptedFor,
       regenerateField,
       approveAllPassing,
       reset,
@@ -945,7 +1116,7 @@ export function W2Provider({ children }: { children: ReactNode }) {
       buildAllLanes,
       sendAllLanes,
     }),
-    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, regenerateField, approveAllPassing, reset, lanesView, multi, generateAllLanes, approveAllLanes, buildAllLanes, sendAllLanes],
+    [s, products, activeGtin, activeRow, item, itemFor, parsed, sharedParsed, parsedFor, steps, requiredKeys, validations, validationFor, statusOf, blockedWhy, generating, generate, retrieving, retrieve, regenerateEnriched, acceptedFor, regenerateField, approveAllPassing, reset, lanesView, multi, generateAllLanes, approveAllLanes, buildAllLanes, sendAllLanes],
   )
   return <C.Provider value={value}>{children}</C.Provider>
 }
