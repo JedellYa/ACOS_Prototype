@@ -86,19 +86,25 @@ const MAX_GRAM = 3
 
 const normalise = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim()
 
-/** Content n-grams of a text: 1–3 words, never starting or ending on a stop word. */
+/**
+ * Content n-grams of a text: 1–3 words, never starting or ending on a stop word, and never
+ * spanning a clause boundary — a phrase that runs across a full stop or a comma is an artefact of
+ * two sentences meeting, not something the page actually says.
+ */
 function grams(text: string): Set<string> {
-  const w = words(text)
   const out = new Set<string>()
-  for (let n = 1; n <= MAX_GRAM; n++) {
-    for (let i = 0; i + n <= w.length; i++) {
-      const slice = w.slice(i, i + n)
-      const first = slice[0]
-      const last = slice[n - 1]
-      if (first.length <= 2 || STOP.has(first)) continue
-      if (last.length <= 2 || STOP.has(last)) continue
-      if (slice.some((x) => /^\d+$/.test(x))) continue
-      out.add(slice.join(' '))
+  for (const clause of text.split(/[.,;:!?()[\]|/\u2013\u2014]+/)) {
+    const w = words(clause)
+    for (let n = 1; n <= MAX_GRAM; n++) {
+      for (let i = 0; i + n <= w.length; i++) {
+        const slice = w.slice(i, i + n)
+        const first = slice[0]
+        const last = slice[n - 1]
+        if (first.length <= 2 || STOP.has(first)) continue
+        if (last.length <= 2 || STOP.has(last)) continue
+        if (slice.some((x) => /^\d+$/.test(x))) continue
+        out.add(slice.join(' '))
+      }
     }
   }
   return out
@@ -148,24 +154,51 @@ export function analyse({ source, retrieval, src, baseline }: AnalyseInput): Rec
     }
   }
 
+  /** A longer phrase whose own parts are more common is the noisier version of them: drop it. */
+  const subsumed = (term: string, n: number) => {
+    const w = term.split(' ')
+    if (w.length < 3) return false
+    // only a phrase can subsume a phrase: a bare word is less informative, so "dry lips" survives
+    // "lips" while "non greasy formula" still gives way to the far commoner "non greasy"
+    for (let len = 2; len < w.length; len++) {
+      for (let i = 0; i + len <= w.length; i++) {
+        const sub = w.slice(i, i + len).join(' ')
+        if (sub !== term && (seen.get(sub)?.n ?? 0) > n) return true
+      }
+    }
+    return false
+  }
+
   const out: Recommendation[] = []
   for (const [term, { n, page }] of seen) {
     // Already in the copy we generated: nothing to add.
     if (baselineText.includes(term)) continue
+    // One page saying it once is not a market signal, whatever else is true of it.
+    if (n < 2) continue
+    if (subsumed(term, n)) continue
+    const tw = contentWords(term)
+    if (!tw.length) continue
     // Relevance: it must touch the product's own vocabulary, or be used by most of the market.
-    const overlap = contentWords(term).filter((w) => ownVocabulary.has(w)).length
+    const overlap = tw.filter((w) => ownVocabulary.has(w)).length
     const common = n / pages.length >= 0.5
     if (!overlap && !common) continue
-    // One page saying it once is noise, not a market signal.
-    if (n < 2 && !overlap) continue
 
     // The governance gate: the same screen the generator applies to its own source facts.
     // Checked against the description, the most permissive element, so a term is only blocked here
     // when it is unusable anywhere.
     const blocked = unusableReason('description', term, src)
 
+    /**
+     * Backed only when EVERY meaningful word in the phrase appears in the brand's own sources.
+     * One word overlapping is not enough: "balm non greasy" shares "balm" with the product
+     * information while "non greasy" is a claim nobody approved, and treating the whole phrase as
+     * backed would walk exactly that unbacked wording into the copy.
+     */
+    const supported = tw.every((w) => ownVocabulary.has(w))
+
     const why: string[] = [`used by ${n} of ${pages.length} retrieved page(s)`, 'not in your baseline content']
-    if (overlap) why.push(`backed by your own product information (${contentWords(term).filter((w) => ownVocabulary.has(w)).join(', ')})`)
+    if (supported) why.push(`every word is backed by your own product information or approved claims (${tw.join(', ')})`)
+    else if (overlap) why.push(`partly backed by your sources (${tw.filter((w) => ownVocabulary.has(w)).join(', ')}), but not in full — keywords field only`)
     else why.push('common across the category, but nothing in your sources backs it — keywords field only')
 
     out.push({
@@ -180,7 +213,7 @@ export function analyse({ source, retrieval, src, baseline }: AnalyseInput): Rec
       seenOf: pages.length,
       rationale: `${why.join('; ')}.`,
       blocked,
-      supported: overlap > 0,
+      supported,
       status: 'pending',
     })
   }

@@ -1,6 +1,6 @@
 ﻿import type { ReactNode } from 'react'
 
-export type MockKind = 'mocked' | 'illustrative' | 'placeholder' | 'not-implemented' | 'works' | 'simulated'
+export type MockKind = 'mocked' | 'illustrative' | 'placeholder' | 'not-implemented' | 'works' | 'simulated' | 'live'
 
 const STYLES: Record<MockKind, { label: string; cls: string }> = {
   mocked: { label: 'Mocked', cls: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-700' },
@@ -9,6 +9,8 @@ const STYLES: Record<MockKind, { label: string; cls: string }> = {
   'not-implemented': { label: 'Not implemented', cls: 'bg-slate-100 text-slate-700 border-slate-400 border-dashed dark:bg-slate-800 dark:text-slate-300 dark:border-slate-500' },
   works: { label: 'Works with sample data', cls: 'bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-950 dark:text-emerald-200 dark:border-emerald-700' },
   simulated: { label: 'Simulated', cls: 'bg-amber-100 text-amber-900 border-amber-300 dark:bg-amber-950 dark:text-amber-200 dark:border-amber-700' },
+  // retrieved from the public web just now, not sample data
+  live: { label: 'Live', cls: 'bg-teal-100 text-teal-900 border-teal-400 dark:bg-teal-950 dark:text-teal-200 dark:border-teal-600' },
 }
 
 /** The one badge used everywhere a thing is not real. */

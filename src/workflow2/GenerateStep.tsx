@@ -5,6 +5,8 @@ import { WORK_LABELS } from '../domain/w2'
 import { ELEMENT_LABELS } from '../domain/types'
 import { StatusDot } from './GroupBar'
 import { useW2 } from './store'
+import { ComparisonView } from './ComparisonView'
+import { EnrichmentPanel } from './EnrichmentPanel'
 import { Continue, outlineBtn, primaryBtn, StepFrame } from './ui'
 
 const Box = ({ title, tag, children }: { title: string; tag: 'mocked' | 'illustrative' | 'placeholder' | 'not-implemented'; children: ReactNode }) => (
@@ -96,6 +98,10 @@ export function GenerateStep() {
         {generating && <span role="status" className="h-1.5 w-40 animate-pulse rounded bg-blue-500" />}
         {s.loops > 0 && <span className="text-xs text-slate-500">Loops back so far: {s.loops}</span>}
       </div>
+
+      {anyContent && <EnrichmentPanel />}
+      {anyContent && <ComparisonView />}
+
       {anyContent && <Continue to="04" label="Content package ready: pre-flight" />}
     </StepFrame>
   )

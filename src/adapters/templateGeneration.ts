@@ -143,8 +143,13 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
       if (factItems[i]) items.push(factItems[i])
     }
     // enrichment-led bullets go last, so they fill the slots the sources left empty rather than
-    // displacing a bullet built from the brand's own product information
-    for (const a of enrich) items.push({ ref: a.id, text: `${a.term.toUpperCase()} – ${cap(vname)}.`, plain: cap(a.term) })
+    // displacing a bullet built from the brand's own product information; a term another bullet
+    // already makes is skipped rather than repeated in its own bullet
+    const inBullet = ELEMENT_KEYS.filter((k) => k.startsWith('bullet')).map((k) => (built[k] ?? '').toLowerCase())
+    for (const a of enrich) {
+      if (inBullet.some((b) => b.includes(a.term.toLowerCase()))) continue
+      items.push({ ref: a.id, text: `${a.term.toUpperCase()} – ${cap(vname)}.`, plain: cap(a.term) })
+    }
     // Items that cannot pass as a bullet are skipped, so the next usable one takes the slot.
     const ok = items.filter((it) => [it.text, it.plain].some((t) => !checkElement(key, conform(tr, key, fit(t, max)), s.rules, s.claims, s.guidelines).some((c) => c.status === 'fail')))
     const it = ok[n]
@@ -158,7 +163,10 @@ function build(key: ElementKey, s: ParsedSources, built: Partial<Record<ElementK
       const cl = claims.filter((c) => !(skipBulleted && inBullets(c.text)))
       if (cl.length) parts.push(`Key benefits: ${cl.map((c) => c.text.toLowerCase()).join(', ')}.`)
       for (const f of [...rest, ...(size ? [size] : []), ...[variantF, functionF].filter((x): x is NonNullable<typeof x> => !!x && facts.includes(x))]) if (!(skipBulleted && inBullets(f.value))) parts.push(`${f.label}: ${f.value}.`)
-      if (enrich.length) parts.push(`Also known for: ${enrich.map((a) => a.term).join(', ')}.`)
+      // only terms the description does not already state; otherwise it reads as padding
+      const said = parts.join(' ').toLowerCase()
+      const extra = enrich.filter((a) => !said.includes(a.term.toLowerCase()))
+      if (extra.length) parts.push(`Also known for: ${extra.map((a) => a.term).join(', ')}.`)
       return parts.join(' ')
     }
     const refs = [nameF?.id, typeF?.id, ...claims.map((c) => c.id), ...rest.map((f) => f.id), size?.id, ...enrich.map((a) => a.id)]
